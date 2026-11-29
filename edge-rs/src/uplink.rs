@@ -74,10 +74,19 @@ pub fn run(config: Mqtt, plant: String, database: PathBuf, shared: Shared) -> Re
     if let Some(ca_path) = &config.ca_cert {
         let ca = std::fs::read(ca_path)
             .with_context(|| format!("reading CA certificate {}", ca_path.display()))?;
+        let client_auth = match &config.client_auth {
+            Some((cert, key)) => Some((
+                std::fs::read(cert)
+                    .with_context(|| format!("reading client certificate {}", cert.display()))?,
+                std::fs::read(key)
+                    .with_context(|| format!("reading client key {}", key.display()))?,
+            )),
+            None => None,
+        };
         options.set_transport(Transport::Tls(TlsConfiguration::Simple {
             ca,
             alpn: None,
-            client_auth: None,
+            client_auth,
         }));
     }
     let (client, mut connection) = Client::new(options, 16);

@@ -16,6 +16,9 @@ use std::path::Path;
 pub trait Poller: Send {
     fn name(&self) -> String;
     fn sensor_ids(&self) -> Vec<String>;
+    /// Called once at the start of every cycle, before the reads. Buses that
+    /// can fetch many values in one exchange do it here.
+    fn refresh(&mut self) {}
     fn read(&mut self, sensor_id: &str) -> ReadResult;
 }
 

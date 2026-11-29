@@ -13,6 +13,8 @@ pub struct Mqtt {
     pub password: String,
     /// Set when TLS is on.
     pub ca_cert: Option<PathBuf>,
+    /// Client certificate and key (PEM) for brokers that require mutual TLS.
+    pub client_auth: Option<(PathBuf, PathBuf)>,
 }
 
 pub struct Config {
@@ -24,6 +26,8 @@ pub struct Config {
     pub retention_days: i64,
     pub poll_interval: Duration,
     pub hmi: Option<hmi::Settings>,
+    /// PIN typed on the screen before Wi-Fi can be changed. None: never.
+    pub hmi_admin_pin: Option<crate::wifi::Secret>,
     /// None when MQTT_HOST is unset: the screen and local log still work.
     pub mqtt: Option<Mqtt>,
 }
@@ -50,6 +54,25 @@ where
             .with_context(|| format!("{name}={v} is not a number")),
         None => Ok(default),
     }
+}
+
+/// A secret from `NAME`, or from the file named by `NAME_FILE` (for systemd
+/// credentials or a root-only file), so it need not sit in the environment.
+fn secret(name: &str) -> Result<Option<String>> {
+    if let Some(path) = var(&format!("{name}_FILE")) {
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("{name}_FILE: reading {path}"))?;
+        let value = text.trim_end_matches(['\r', '\n']).to_string();
+        return Ok(Some(value).filter(|v| !v.is_empty()));
+    }
+    Ok(var(name))
+}
+
+fn is_loopback(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 pub fn hmi_settings() -> Result<hmi::Settings> {
@@ -85,11 +108,29 @@ impl Config {
         let mqtt = match var("MQTT_HOST") {
             None => None,
             Some(host) => {
-                let tls = flag("MQTT_USE_TLS");
+                // TLS unless explicitly turned off.
+                let tls = var("MQTT_USE_TLS").is_none() || flag("MQTT_USE_TLS");
+                let username = secret("MQTT_EDGE_USERNAME")?.unwrap_or_default();
+                let password = secret("MQTT_EDGE_PASSWORD")?.unwrap_or_default();
+                if !tls && !is_loopback(&host) && !flag("MQTT_ALLOW_PLAINTEXT") {
+                    bail!(
+                        "MQTT_USE_TLS is off for remote broker {host}: the login and every \
+                         reading would cross the network unencrypted. Turn TLS on, or set \
+                         MQTT_ALLOW_PLAINTEXT=true for a lab broker"
+                    );
+                }
                 let ca_cert = var("MQTT_CA_CERT_PATH").map(PathBuf::from);
                 if tls && ca_cert.is_none() {
-                    bail!("MQTT_USE_TLS is on but MQTT_CA_CERT_PATH is not set");
+                    bail!("MQTT TLS is on but MQTT_CA_CERT_PATH is not set");
                 }
+                let client_auth = match (var("MQTT_CLIENT_CERT_PATH"), var("MQTT_CLIENT_KEY_PATH"))
+                {
+                    (Some(c), Some(k)) if tls => Some((PathBuf::from(c), PathBuf::from(k))),
+                    (None, None) => None,
+                    _ => bail!(
+                        "set both MQTT_CLIENT_CERT_PATH and MQTT_CLIENT_KEY_PATH, with TLS on"
+                    ),
+                };
                 let port = if tls {
                     number("MQTT_TLS_PORT", 8883)?
                 } else {
@@ -98,12 +139,19 @@ impl Config {
                 Some(Mqtt {
                     host,
                     port,
-                    username: var("MQTT_EDGE_USERNAME").unwrap_or_default(),
-                    password: var("MQTT_EDGE_PASSWORD").unwrap_or_default(),
+                    username,
+                    password,
                     ca_cert: if tls { ca_cert } else { None },
+                    client_auth,
                 })
             }
         };
+        let hmi_admin_pin = secret("HMI_ADMIN_PIN")?;
+        if let Some(pin) = &hmi_admin_pin {
+            if pin.chars().count() < 6 || !pin.chars().all(|c| (' '..='~').contains(&c)) {
+                bail!("HMI_ADMIN_PIN must be at least 6 printable ASCII characters");
+            }
+        }
         Ok(Config {
             plant_id,
             mock,
@@ -118,6 +166,7 @@ impl Config {
             } else {
                 None
             },
+            hmi_admin_pin: hmi_admin_pin.map(crate::wifi::Secret),
             mqtt,
         })
     }

@@ -1,5 +1,5 @@
 {
-  "_comment": "TODO: confirm the exact /dev/ttyUSBn via `ls /dev/tty*` before/after plugging in the PMS7003's USB-TTL adapter. GPIO14/15 (/dev/ttyAMA0 or /dev/serial0) is NOT available for this sensor - that built-in UART is permanently dedicated to the SmartElex HMI touchscreen (see edge/hmi_map.json / HMI_PORT), so the PMS7003 needs its own USB-to-TTL adapter instead. These sensor_ids match seed/seed.py's SENSORS list - all three point at the same physical unit, so they share one device value once it's filled in.",
+  "_comment": "Run `airthra-edge discover`: it finds the USB-TTL adapter that is streaming PMS7003 frames and prints its stable /dev/serial/by-id name to use as device here. GPIO14/15 is reserved for the touchscreen. All three channels share one device.",
   "pm1_0": { "device": "/dev/ttyUSB2", "metric": "pm1_0" },
   "pm2_5": { "device": "/dev/ttyUSB2", "metric": "pm2_5" },
   "pm10": { "device": "/dev/ttyUSB2", "metric": "pm10" }

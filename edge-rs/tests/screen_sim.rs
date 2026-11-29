@@ -4,7 +4,7 @@ use airthra_edge::hmi::layout::{Kind, Layout};
 use airthra_edge::hmi::ui::Ui;
 use airthra_edge::hmi::Screen;
 use airthra_edge::model::{classify, SensorSpec, State};
-use airthra_edge::wifi::{spawn_worker, MockWifi, Request, Response};
+use airthra_edge::wifi::{spawn_worker, MockWifi, Request, Response, Secret};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
@@ -130,7 +130,11 @@ fn live_values_then_wifi_change_entirely_from_the_screen() {
     let port = Port::default();
     let (requests, responses) = spawn_worker(Box::new(MockWifi::default()));
     let mut sim = Sim {
-        screen: Screen::new(port.clone(), Ui::new(sensors), Vec::new()),
+        screen: Screen::new(
+            port.clone(),
+            Ui::new(sensors).with_admin_pin(Some(Secret("abcdef".into()))),
+            Vec::new(),
+        ),
         port,
         layout: Layout::new(),
         state,
@@ -153,6 +157,23 @@ fn live_values_then_wifi_change_entirely_from_the_screen() {
     sim.touch("status_back");
 
     sim.touch("to_wifi");
+    sim.touch("scan");
+    sim.wait_for("wmsg", "ENTER PIN");
+    // Unlock with the admin PIN on the keypad page; a wrong one is refused.
+    sim.touch("to_keys");
+    sim.wait_for("target0", "ADMIN PIN");
+    for slot in ["tap5", "tap5", "tap5", "tap5", "tap5", "tap5"] {
+        sim.touch(slot);
+    }
+    sim.touch("join");
+    sim.wait_for("kmsg", "WRONG PIN");
+    for slot in ["tap0", "tap1", "tap2", "tap3", "tap4", "tap5"] {
+        sim.touch(slot);
+    }
+    sim.wait_for("pass0", "******");
+    sim.touch("join");
+    sim.wait_for("kmsg", "UNLOCKED");
+    sim.touch("back");
     sim.touch("scan");
     sim.wait_for("ssid0", "Plant-Floor");
     sim.wait_for("sig0", " 82% LOCK");

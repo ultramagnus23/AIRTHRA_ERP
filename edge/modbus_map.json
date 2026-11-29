@@ -1,5 +1,5 @@
 {
-  "_comment": "TODO: fill in real bus/slave_id/register values - these sensor_ids match seed/seed.py's SENSORS list and the `sensors` table, but the wiring fields below (bus, slave_id, register) are placeholders and MUST be replaced from each Modbus device's datasheet/DIP-switch config before use. bus is /dev/ttyUSB0 or /dev/ttyUSB1 per the two RS-485 adapters. See edge/mockgen.py ModbusRegisterMap for field meanings.",
+  "_comment": "Run `airthra-edge discover --modbus` on the Pi (service stopped) to list every slave address that answers on each bus, then fill in bus/slave_id/register below. Entries left at slave_id 0 show NOT SET on the screen instead of a made-up value. Prefer the /dev/serial/by-id/... paths discover prints: ttyUSB numbers can swap on reboot. Optional per-entry fields: baud (default 9600, all entries on one bus must agree) and signal \"4-20mA\" (the register is raw loop microamps: enables the NAMUR NE43 open/short loop check). Registers of one device are read in a single block per cycle.",
   "_comment_scope": "Only sensors with interface='modbus' in the `sensors` table belong in this file - the 15 DS18B20 probes (interface='onewire') and PMS7003 PM channels (interface='pms7003') live in edge/onewire_map.json and edge/pms7003_map.json instead. Do not duplicate them here: CompositeSensorSource (edge/mockgen.py) requires each sensor_id be claimed by exactly one map/poller and raises at startup if two claim the same id.",
   "_comment_waveshare": "CONFIRMED 2026-09-13 from the Delhi engineer's schematic (Sheet 3/4): Waveshare 8-Ch Analog Module, slave 0x01, exposes its 8 channels (IN1-IN8) as registers 0x0000-0x0007 in sequence (IN1=reg0, IN2=reg1, ... IN8=reg7). Raw value is the loop current in MICROAMPS (4000-20000 = 4.00-20.00mA), NOT pre-scaled to engineering units - hence the scale/offset below implementing each channel's engineering conversion directly (see the docstring in edge/analog.py for the general 4-20mA formula these were derived from). Schematic says 'Function Code 0x03 or 0x04' (ambiguous holding vs input registers) - register_type is set to holding below; if reads fail on real hardware, try changing to 'input' before assuming a wiring problem. bus (/dev/ttyUSB0 vs 1) for the Waveshare module is NOT stated in the schematic - placeholder below, confirm with `ls /dev/ttyUSB*` continuity/labeling on the day.",
   "_comment_relay_module": "The 12V Modbus relay module (damper + solenoid control) is at slave 0x02, function codes 0x05 (write single coil) / 0x0F (write multiple), coils 0-7 = Relay 1-8, ON=0xFF00/OFF=0x0000 - confirmed 2026-09-13. This is a WRITE-only actuator, not a polled sensor, so it has no entry in this read-oriented map - see edge/actuator.py for the relay control module, and Sheet 6 of the schematic for what each of the 6 wired relays actually does (including Relay 4's safety-critical NC/fail-safe wiring for the damper magnet - do not test that one casually).",
@@ -91,7 +91,8 @@
     "datatype": "int16",
     "scale": 0.0015,
     "offset": -5.0,
-    "word_order": "big"
+    "word_order": "big",
+    "signal": "4-20mA"
   },
   "PT_01": {
     "bus": "/dev/ttyUSB0",
@@ -102,7 +103,8 @@
     "datatype": "int16",
     "scale": 0.000125,
     "offset": -1.5,
-    "word_order": "big"
+    "word_order": "big",
+    "signal": "4-20mA"
   },
   "PT_05": {
     "bus": "/dev/ttyUSB0",
@@ -113,7 +115,8 @@
     "datatype": "int16",
     "scale": 0.000375,
     "offset": -1.5,
-    "word_order": "big"
+    "word_order": "big",
+    "signal": "4-20mA"
   },
   "PT_08": {
     "bus": "/dev/ttyUSB0",
@@ -124,7 +127,8 @@
     "datatype": "int16",
     "scale": 0.000375,
     "offset": -1.5,
-    "word_order": "big"
+    "word_order": "big",
+    "signal": "4-20mA"
   },
   "LE_01": {
     "bus": "/dev/ttyUSB0",
@@ -135,6 +139,7 @@
     "datatype": "int16",
     "scale": 0.02520161290322581,
     "offset": -100.80645161290323,
-    "word_order": "big"
+    "word_order": "big",
+    "signal": "4-20mA"
   }
 }
