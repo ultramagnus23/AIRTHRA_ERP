@@ -21,22 +21,24 @@ from sqlalchemy import create_engine, text  # noqa: E402
 load_dotenv(ROOT / ".env")
 from workers.billing_worker import hourly_sensor_data  # noqa: E402
 
-PLANT = "tz_gate_plant"
-HOUR = datetime(2026, 7, 1, 10, tzinfo=timezone.utc)
+# Uses the seeded plant (readings need a registered sensor) at an hour no real data can have.
+PLANT = "goa_pilot_01"
+HOUR = datetime(2001, 7, 1, 10, tzinfo=timezone.utc)
 
 engine = create_engine(os.environ["DATABASE_URL"], connect_args={"options": "-c timezone=Asia/Kolkata"})
 
 
 def clean() -> None:
     with engine.begin() as conn:
-        conn.execute(text("DELETE FROM readings WHERE plant_id = :p"), {"p": PLANT})
-        conn.execute(text("DELETE FROM plants WHERE plant_id = :p"), {"p": PLANT})
+        conn.execute(
+            text("DELETE FROM readings WHERE plant_id = :p AND sensor_id = 'flow' AND ts >= :a AND ts < :b"),
+            {"p": PLANT, "a": HOUR.replace(hour=0), "b": HOUR.replace(hour=23)},
+        )
 
 
 clean()
 try:
     with engine.begin() as conn:
-        conn.execute(text("INSERT INTO plants (plant_id, name) VALUES (:p, :p)"), {"p": PLANT})
         conn.execute(
             text("INSERT INTO readings (ts, plant_id, sensor_id, value, quality_flag) "
                  "VALUES (:ts, :p, 'flow', 200, 'good')"),
