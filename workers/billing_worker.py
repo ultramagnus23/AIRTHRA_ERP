@@ -176,7 +176,7 @@ def hourly_sensor_data(engine: Engine, plant_id: str, sensor_id: str, start: dat
         rows = conn.execute(
             text(
                 """
-                SELECT date_trunc('hour', ts) AS bucket,
+                SELECT date_trunc('hour', ts, 'UTC') AS bucket,
                        avg(value) AS avg_value,
                        count(*) AS total,
                        count(*) FILTER (WHERE quality_flag <> 'good') AS non_good
