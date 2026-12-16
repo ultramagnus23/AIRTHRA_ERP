@@ -204,8 +204,66 @@ fn poll_loop(
 const BUILD_EPOCH: i64 = 1_785_542_400;
 
 /// True if `now` is plausible given the newest time already recorded.
-fn clock_trusted(now: i64, watermark: i64) -> bool {
-    now >= BUILD_EPOCH && now >= watermark - 120
+fn clock_trusted(now: i64, watermark: i64, synced: bool) -> bool {
+    synced && now >= BUILD_EPOCH && now >= watermark - 120
+}
+
+/// Whether the clock has been set from the network. systemd-timesyncd (the
+/// Raspberry Pi OS default) leaves this flag file once synced; otherwise ask
+/// timedatectl. None when neither can answer, so a dev machine isn't blocked.
+fn ntp_synchronised() -> Option<bool> {
+    if Path::new("/run/systemd/timesync/synchronized").exists() {
+        return Some(true);
+    }
+    let out = std::process::Command::new("timedatectl")
+        .args(["show", "-p", "NTPSynchronized", "--value"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .eq_ignore_ascii_case("yes"),
+    )
+}
+
+/// A Pi with no clock battery boots at its last saved time, which passes the
+/// other clock checks but is wrong. This waits for NTP or a fitted RTC, and
+/// caches the answer so timedatectl isn't asked on every reading.
+struct TimeSource {
+    required: bool,
+    rtc_fitted: bool,
+    synced: bool,
+    checked: Option<Instant>,
+}
+
+impl TimeSource {
+    fn new(config: &Config) -> Self {
+        Self {
+            required: config.require_time_sync,
+            rtc_fitted: config.rtc_fitted,
+            synced: false,
+            checked: None,
+        }
+    }
+
+    fn synced(&mut self) -> bool {
+        if !self.required || self.synced {
+            return true; // once set, the kernel keeps time until reboot
+        }
+        if self
+            .checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+        {
+            return false;
+        }
+        self.checked = Some(Instant::now());
+        let rtc = self.rtc_fitted && Path::new("/dev/rtc0").exists();
+        self.synced = rtc || ntp_synchronised().unwrap_or(true);
+        self.synced
+    }
 }
 
 fn run(config: Config) -> Result<()> {
@@ -222,9 +280,14 @@ fn run(config: Config) -> Result<()> {
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
+    let mut time_source = TimeSource::new(&config);
     {
         let mut state = lock(&shared);
-        state.clock_ok = clock_trusted(OffsetDateTime::now_utc().unix_timestamp(), watermark);
+        state.clock_ok = clock_trusted(
+            OffsetDateTime::now_utc().unix_timestamp(),
+            watermark,
+            time_source.synced(),
+        );
         state.cloud_enabled = config.mqtt.is_some();
         state.started = Some(Instant::now());
         state.note(format!("started, {} sensors", sensors.len()));
@@ -294,7 +357,7 @@ fn run(config: Config) -> Result<()> {
             Ok((sensor_id, latest)) => {
                 last_reading = Instant::now();
                 let now = OffsetDateTime::now_utc();
-                let trusted = clock_trusted(now.unix_timestamp(), watermark);
+                let trusted = clock_trusted(now.unix_timestamp(), watermark, time_source.synced());
                 let mut state = lock(&shared);
                 if state.clock_ok != trusted {
                     state.note(if trusted {
@@ -482,9 +545,11 @@ mod tests {
 
     #[test]
     fn clock_gate_rejects_old_and_backwards_clocks() {
-        assert!(!clock_trusted(0, 0));
-        assert!(clock_trusted(BUILD_EPOCH + 10, 0));
-        assert!(!clock_trusted(BUILD_EPOCH + 10, BUILD_EPOCH + 1000));
-        assert!(clock_trusted(BUILD_EPOCH + 950, BUILD_EPOCH + 1000));
+        assert!(!clock_trusted(0, 0, true));
+        assert!(clock_trusted(BUILD_EPOCH + 10, 0, true));
+        assert!(!clock_trusted(BUILD_EPOCH + 10, BUILD_EPOCH + 1000, true));
+        // A plausible time with no NTP sync or RTC is still not trusted.
+        assert!(!clock_trusted(BUILD_EPOCH + 10, 0, false));
+        assert!(clock_trusted(BUILD_EPOCH + 950, BUILD_EPOCH + 1000, true));
     }
 }

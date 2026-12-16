@@ -29,6 +29,11 @@ pub struct Config {
     /// PIN typed on the screen before Wi-Fi can be changed. None: never.
     pub hmi_admin_pin: Option<crate::wifi::Secret>,
     /// None when MQTT_HOST is unset: the screen and local log still work.
+    /// Record only once the clock has a real time source (NTP sync, or a
+    /// fitted RTC). On by default on hardware; CLOCK_REQUIRE_SYNC=false turns it off.
+    pub require_time_sync: bool,
+    /// RTC_FITTED=true when a battery-backed DS3231 is wired and its overlay enabled.
+    pub rtc_fitted: bool,
     pub mqtt: Option<Mqtt>,
 }
 
@@ -167,6 +172,14 @@ impl Config {
                 None
             },
             hmi_admin_pin: hmi_admin_pin.map(crate::wifi::Secret),
+            require_time_sync: !mock
+                && var("CLOCK_REQUIRE_SYNC").is_none_or(|v| {
+                    !matches!(
+                        v.to_ascii_lowercase().as_str(),
+                        "0" | "false" | "no" | "off"
+                    )
+                }),
+            rtc_fitted: flag("RTC_FITTED"),
             mqtt,
         })
     }
