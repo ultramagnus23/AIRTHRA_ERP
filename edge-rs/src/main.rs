@@ -1,11 +1,11 @@
 use airthra_edge::config::{self, Config};
 use airthra_edge::hmi::{self, layout::Layout, protocol::Parser, ui::Ui};
 use airthra_edge::model::{
-    classify, lock, rfc3339, Latest, Quality, Reading, SensorSpec, Shared, State,
+    classify, lock, median, rfc3339, Latest, Quality, Reading, SensorSpec, Shared, State,
 };
 use airthra_edge::sensors::{self, Poller};
 use airthra_edge::store::Store;
-use airthra_edge::{uplink, wifi};
+use airthra_edge::{notify, tools, uplink, wifi};
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -17,8 +17,24 @@ use time::OffsetDateTime;
 const USAGE: &str = "usage: airthra-edge <command>
   run [--mock]       poll sensors, drive the screen, publish to the cloud
   check [--mock]     read every sensor once and print why any of them fail
+  discover [--write] [--modbus] [--skip PORT]...
+                     list 1-Wire probe ids, serial adapters, the PMS7003 and
+                     (with --modbus) every Modbus address that answers;
+                     --write fills placeholder probe ids in onewire_map.json
+  relay NAME on|off [--bus PORT] [--yes-i-know-this-is-the-damper]
+                     switch one relay on the Modbus relay module (slave 2)
+  export [--from T] [--to T] [--sensor ID]
+                     print recorded readings as JSON lines (T is UTC, e.g. 2026-11-29)
   hmi-probe          test the screen link: send a value, print what comes back
   hmi-layout [DIR]   write the screen editor project, build sheet and preview";
+
+/// The value after `--name`, if given.
+fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
+}
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -26,6 +42,59 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("run") => run(Config::load(mock)?),
         Some("check") => check(&Config::load(mock)?),
+        Some("discover") => {
+            let config = Config::load(true)?;
+            let skip: Vec<String> = args
+                .windows(2)
+                .filter(|w| w[0] == "--skip")
+                .map(|w| w[1].clone())
+                .chain(config.hmi.as_ref().map(|h| h.port.clone()))
+                .collect();
+            tools::discover(
+                &config.maps_dir,
+                args.iter().any(|a| a == "--write"),
+                args.iter().any(|a| a == "--modbus"),
+                &skip,
+            )
+        }
+        Some("relay") => {
+            let (Some(name), Some(state)) = (args.get(1), args.get(2)) else {
+                bail!("usage: airthra-edge relay NAME on|off [--bus PORT]");
+            };
+            let bus = option(&args, "--bus")
+                .map(str::to_string)
+                .or_else(|| std::env::var("RELAY_BUS").ok())
+                .unwrap_or_else(|| "/dev/ttyUSB0".into());
+            tools::relay(
+                name,
+                state,
+                &bus,
+                args.iter().any(|a| a == "--yes-i-know-this-is-the-damper"),
+            )
+        }
+        Some("export") => {
+            let config = Config::load(true)?;
+            let from = option(&args, "--from")
+                .map(tools::timestamp_bound)
+                .transpose()?;
+            let to = option(&args, "--to")
+                .map(tools::timestamp_bound)
+                .transpose()?;
+            let database = config.data_dir.join(format!("{}.db", config.plant_id));
+            anyhow::ensure!(database.exists(), "no local log at {}", database.display());
+            let store = Store::open(&database)?;
+            let stdout = std::io::stdout();
+            let mut out = std::io::BufWriter::new(stdout.lock());
+            let n = store.export(
+                from.as_deref(),
+                to.as_deref(),
+                option(&args, "--sensor"),
+                &mut out,
+            )?;
+            out.flush()?;
+            eprintln!("{n} readings");
+            Ok(())
+        }
         Some("hmi-probe") => probe(),
         Some("hmi-layout") => {
             let dir = args.get(1).map_or("edge-rs/hmi", String::as_str);
@@ -57,6 +126,24 @@ fn pollers(config: &Config, sensors: &[SensorSpec]) -> Result<Vec<Box<dyn Poller
     }
 }
 
+/// Calibration then the median filter, before range classification.
+fn condition(
+    spec: &SensorSpec,
+    result: airthra_edge::model::ReadResult,
+    window: &mut VecDeque<f64>,
+) -> airthra_edge::model::ReadResult {
+    let value = spec.calibrate(result?);
+    let size = spec.median_window();
+    if size <= 1 || !value.is_finite() {
+        return Ok(value);
+    }
+    window.push_back(value);
+    while window.len() > size {
+        window.pop_front();
+    }
+    Ok(median(window.make_contiguous()).unwrap_or(value))
+}
+
 /// Reads one poller forever. A DS18B20-style probe that repeats the exact same
 /// value five times running is flagged as stuck.
 fn poll_loop(
@@ -66,13 +153,21 @@ fn poll_loop(
     results: Sender<(String, Latest)>,
     shared: Shared,
 ) {
+    let ids = poller.sensor_ids();
     let mut history: HashMap<String, VecDeque<u64>> = HashMap::new();
+    let mut windows: HashMap<String, VecDeque<f64>> = HashMap::new();
     let mut faults: HashMap<String, &'static str> = HashMap::new();
     loop {
         let started = Instant::now();
-        for id in poller.sensor_ids() {
-            let Some(spec) = specs.get(&id) else { continue };
-            let mut latest = classify(spec, poller.read(&id));
+        poller.refresh();
+        for id in &ids {
+            let Some(spec) = specs.get(id) else { continue };
+            let raw = poller.read(id);
+            let window = windows.entry(id.clone()).or_default();
+            if raw.is_err() {
+                window.clear(); // never mix values from before and after a fault
+            }
+            let mut latest = classify(spec, condition(spec, raw, window));
             if let (Some(value), Some("onewire")) = (latest.value, spec.interface.as_deref()) {
                 let seen = history.entry(id.clone()).or_default();
                 seen.push_back(value.to_bits());
@@ -90,13 +185,13 @@ fn poll_loop(
                     eprintln!("{}: {id}: {} ({})", poller.name(), f.short, f.detail);
                     lock(&shared).note(format!("{id} {}", f.short));
                 }
-                None if faults.remove(&id).is_some() => {
+                None if faults.remove(id).is_some() => {
                     eprintln!("{}: {id}: recovered", poller.name());
                     lock(&shared).note(format!("{id} recovered"));
                 }
                 _ => {}
             }
-            if results.send((id, latest)).is_err() {
+            if results.send((id.clone(), latest)).is_err() {
                 return;
             }
         }
@@ -109,8 +204,66 @@ fn poll_loop(
 const BUILD_EPOCH: i64 = 1_785_542_400;
 
 /// True if `now` is plausible given the newest time already recorded.
-fn clock_trusted(now: i64, watermark: i64) -> bool {
-    now >= BUILD_EPOCH && now >= watermark - 120
+fn clock_trusted(now: i64, watermark: i64, synced: bool) -> bool {
+    synced && now >= BUILD_EPOCH && now >= watermark - 120
+}
+
+/// Whether the clock has been set from the network. systemd-timesyncd (the
+/// Raspberry Pi OS default) leaves this flag file once synced; otherwise ask
+/// timedatectl. None when neither can answer, so a dev machine isn't blocked.
+fn ntp_synchronised() -> Option<bool> {
+    if Path::new("/run/systemd/timesync/synchronized").exists() {
+        return Some(true);
+    }
+    let out = std::process::Command::new("timedatectl")
+        .args(["show", "-p", "NTPSynchronized", "--value"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .eq_ignore_ascii_case("yes"),
+    )
+}
+
+/// A Pi with no clock battery boots at its last saved time, which passes the
+/// other clock checks but is wrong. This waits for NTP or a fitted RTC, and
+/// caches the answer so timedatectl isn't asked on every reading.
+struct TimeSource {
+    required: bool,
+    rtc_fitted: bool,
+    synced: bool,
+    checked: Option<Instant>,
+}
+
+impl TimeSource {
+    fn new(config: &Config) -> Self {
+        Self {
+            required: config.require_time_sync,
+            rtc_fitted: config.rtc_fitted,
+            synced: false,
+            checked: None,
+        }
+    }
+
+    fn synced(&mut self) -> bool {
+        if !self.required || self.synced {
+            return true; // once set, the kernel keeps time until reboot
+        }
+        if self
+            .checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(15))
+        {
+            return false;
+        }
+        self.checked = Some(Instant::now());
+        let rtc = self.rtc_fitted && Path::new("/dev/rtc0").exists();
+        self.synced = rtc || ntp_synchronised().unwrap_or(true);
+        self.synced
+    }
 }
 
 fn run(config: Config) -> Result<()> {
@@ -127,9 +280,14 @@ fn run(config: Config) -> Result<()> {
         .ok()
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
+    let mut time_source = TimeSource::new(&config);
     {
         let mut state = lock(&shared);
-        state.clock_ok = clock_trusted(OffsetDateTime::now_utc().unix_timestamp(), watermark);
+        state.clock_ok = clock_trusted(
+            OffsetDateTime::now_utc().unix_timestamp(),
+            watermark,
+            time_source.synced(),
+        );
         state.cloud_enabled = config.mqtt.is_some();
         state.started = Some(Instant::now());
         state.note(format!("started, {} sensors", sensors.len()));
@@ -154,7 +312,11 @@ fn run(config: Config) -> Result<()> {
             Box::new(wifi::NetworkManager)
         };
         let (sensors, shared) = (sensors.clone(), shared.clone());
-        std::thread::spawn(move || hmi::run(settings, sensors, shared, backend));
+        let pin = config.hmi_admin_pin.clone();
+        if pin.is_none() {
+            eprintln!("hmi: HMI_ADMIN_PIN unset, so Wi-Fi cannot be changed from the screen");
+        }
+        std::thread::spawn(move || hmi::run(settings, sensors, shared, backend, pin));
     } else {
         eprintln!("hmi: off (set HMI_ENABLED=true)");
     }
@@ -183,14 +345,19 @@ fn run(config: Config) -> Result<()> {
     drop(results_tx);
 
     let source = if config.mock { "mock" } else { "hardware" };
+    notify::send("READY=1");
+    // Pinged only while readings arrive, so systemd restarts a wedged daemon.
+    let mut last_reading = Instant::now();
+    let mut last_ping: Option<Instant> = None;
     let mut batch = Vec::new();
     let mut last_flush = Instant::now();
     let mut last_prune: Option<Instant> = None;
     loop {
         match results.recv_timeout(Duration::from_millis(200)) {
             Ok((sensor_id, latest)) => {
+                last_reading = Instant::now();
                 let now = OffsetDateTime::now_utc();
-                let trusted = clock_trusted(now.unix_timestamp(), watermark);
+                let trusted = clock_trusted(now.unix_timestamp(), watermark, time_source.synced());
                 let mut state = lock(&shared);
                 if state.clock_ok != trusted {
                     state.note(if trusted {
@@ -216,6 +383,12 @@ fn run(config: Config) -> Result<()> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("all sensor threads stopped"),
         }
+        if last_reading.elapsed() < Duration::from_secs(60)
+            && last_ping.is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            notify::send("WATCHDOG=1");
+            last_ping = Some(Instant::now());
+        }
         if last_flush.elapsed() >= Duration::from_secs(1) && !batch.is_empty() {
             store.insert(&batch)?;
             lock(&shared).recorded += batch.len() as u64;
@@ -236,11 +409,12 @@ fn check(config: &Config) -> Result<()> {
     let mut good = 0;
     for mut poller in pollers(config, &sensors)? {
         println!("[{}]", poller.name());
+        poller.refresh();
         for id in poller.sensor_ids() {
             let Some(spec) = specs.get(id.as_str()) else {
                 continue;
             };
-            let latest = classify(spec, poller.read(&id));
+            let latest = classify(spec, poller.read(&id).map(|v| spec.calibrate(v)));
             match (latest.value, latest.fault) {
                 (Some(v), _) => {
                     good += 1;
@@ -336,7 +510,9 @@ fn write_layout(dir: &Path, config: &Config) -> Result<()> {
         }
         state.latest.insert(spec.sensor_id.clone(), latest);
     }
-    let mut ui = Ui::new(sensors);
+    // The preview shows the Wi-Fi pages as an installer sees them once unlocked.
+    let mut ui = Ui::new(sensors).with_admin_pin(Some(wifi::Secret("preview".into())));
+    ui.enter_pin("preview");
     let mut sample = wifi::MockWifi {
         current: "Plant-Floor".into(),
     };
@@ -369,9 +545,11 @@ mod tests {
 
     #[test]
     fn clock_gate_rejects_old_and_backwards_clocks() {
-        assert!(!clock_trusted(0, 0));
-        assert!(clock_trusted(BUILD_EPOCH + 10, 0));
-        assert!(!clock_trusted(BUILD_EPOCH + 10, BUILD_EPOCH + 1000));
-        assert!(clock_trusted(BUILD_EPOCH + 950, BUILD_EPOCH + 1000));
+        assert!(!clock_trusted(0, 0, true));
+        assert!(clock_trusted(BUILD_EPOCH + 10, 0, true));
+        assert!(!clock_trusted(BUILD_EPOCH + 10, BUILD_EPOCH + 1000, true));
+        // A plausible time with no NTP sync or RTC is still not trusted.
+        assert!(!clock_trusted(BUILD_EPOCH + 10, 0, false));
+        assert!(clock_trusted(BUILD_EPOCH + 950, BUILD_EPOCH + 1000, true));
     }
 }

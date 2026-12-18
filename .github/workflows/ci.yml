@@ -135,6 +135,9 @@ jobs:
           python workers/kpi_worker.py --once
           python workers/alarm_engine.py --once
 
+      - name: Billing hours do not depend on the database timezone
+        run: python tests/billing_timezone_gate.py
+
       - name: Ingest acknowledges only stored messages
         run: python tests/ingest_delivery_gate.py
 

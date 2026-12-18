@@ -24,11 +24,11 @@
   {"sensor_id": "pm1_0", "unit": "ug/m3", "min_valid": 0, "max_valid": 1000, "interface": "pms7003"},
   {"sensor_id": "pm2_5", "unit": "ug/m3", "min_valid": 0, "max_valid": 1000, "interface": "pms7003"},
   {"sensor_id": "pm10", "unit": "ug/m3", "min_valid": 0, "max_valid": 1000, "interface": "pms7003"},
-  {"sensor_id": "o2_pct", "unit": "%", "min_valid": 1, "max_valid": 25, "interface": "modbus"},
-  {"sensor_id": "PT_01", "unit": "bar", "min_valid": -1.0, "max_valid": 1.0, "interface": "modbus"},
-  {"sensor_id": "PT_05", "unit": "bar", "min_valid": 0, "max_valid": 6.0, "interface": "modbus"},
-  {"sensor_id": "PT_08", "unit": "bar", "min_valid": 0, "max_valid": 6.0, "interface": "modbus"},
-  {"sensor_id": "LE_01", "unit": "cm", "min_valid": 0, "max_valid": 403.2258064516129, "interface": "modbus"},
+  {"sensor_id": "o2_pct", "unit": "%", "min_valid": 1, "max_valid": 25, "interface": "modbus", "median": 3},
+  {"sensor_id": "PT_01", "unit": "bar", "min_valid": -1.0, "max_valid": 1.0, "interface": "modbus", "median": 3},
+  {"sensor_id": "PT_05", "unit": "bar", "min_valid": 0, "max_valid": 6.0, "interface": "modbus", "median": 3},
+  {"sensor_id": "PT_08", "unit": "bar", "min_valid": 0, "max_valid": 6.0, "interface": "modbus", "median": 3},
+  {"sensor_id": "LE_01", "unit": "cm", "min_valid": 0, "max_valid": 403.2258064516129, "interface": "modbus", "median": 3},
   {"sensor_id": "TE_08", "unit": "C", "min_valid": -20, "max_valid": 250, "interface": "spi"},
   {"sensor_id": "TE_09", "unit": "C", "min_valid": -20, "max_valid": 250, "interface": "spi"}
 ]

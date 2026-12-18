@@ -30,11 +30,16 @@ pub struct Settings {
 const DEBOUNCE: Duration = Duration::from_millis(250);
 /// Silence after which a partly received frame is treated as finished.
 const IDLE: Duration = Duration::from_millis(50);
+/// How often the screen contents are recomputed. Frames go out every
+/// `frame_gap`; rebuilding every field for each one wasted most of a Pi core.
+const RENDER_EVERY: Duration = Duration::from_millis(100);
 
 /// The screen session over any byte stream. Reads must time out quickly.
 pub struct Screen<P: Read + Write> {
     port: P,
     layout: Layout,
+    /// Indexes of the text fields in `layout.widgets`, with their lengths.
+    fields: Vec<(usize, usize)>,
     pub ui: Ui,
     parser: Parser,
     sent: HashMap<String, String>,
@@ -44,13 +49,25 @@ pub struct Screen<P: Read + Write> {
     visible: u16,
     last_touch: Option<(u16, u16, u16, Instant)>,
     terminator: Vec<u8>,
+    touched: bool,
 }
 
 impl<P: Read + Write> Screen<P> {
     pub fn new(port: P, ui: Ui, terminator: Vec<u8>) -> Self {
+        let layout = Layout::new();
+        let fields = layout
+            .widgets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| match w.kind {
+                Kind::Field { maxl } => Some((i, maxl)),
+                _ => None,
+            })
+            .collect();
         Screen {
             port,
-            layout: Layout::new(),
+            layout,
+            fields,
             ui,
             parser: Parser::default(),
             sent: HashMap::new(),
@@ -60,7 +77,13 @@ impl<P: Read + Write> Screen<P> {
             visible: layout::PAGE_LIVE,
             last_touch: None,
             terminator,
+            touched: false,
         }
+    }
+
+    /// True once after any accepted touch, so the caller re-renders at once.
+    pub fn take_touched(&mut self) -> bool {
+        std::mem::take(&mut self.touched)
     }
 
     /// Reads any pending touches and returns the Wi-Fi requests they caused.
@@ -100,6 +123,7 @@ impl<P: Read + Write> Screen<P> {
                 _ => widget.page,
             };
             if !repeat {
+                self.touched = true;
                 let name = widget.name.clone();
                 requests.extend(self.ui.press(&name));
             }
@@ -111,45 +135,59 @@ impl<P: Read + Write> Screen<P> {
     /// otherwise the next field in a continuous refresh. The screen does not
     /// tell us when it changes page or restarts, so the refresh never stops.
     pub fn send_next(&mut self, values: &HashMap<String, String>) -> std::io::Result<()> {
-        let fields: Vec<_> = self
-            .layout
-            .widgets
-            .iter()
-            .filter_map(|w| match w.kind {
-                Kind::Field { maxl } => Some((w, maxl)),
-                _ => None,
-            })
-            .collect();
-        let changed = |name: &str| self.sent.get(name) != values.get(name);
+        if self.fields.is_empty() {
+            return Ok(());
+        }
+        let widgets = &self.layout.widgets;
+        let visible = self.visible;
+        let sent = &self.sent;
+        let changed = |i: usize| {
+            let name = &widgets[i].name;
+            sent.get(name) != values.get(name)
+        };
         // Every third frame is always a refresh, so constantly changing
         // readings cannot starve the other pages.
         self.frames = self.frames.wrapping_add(1);
-        let urgent = fields
-            .iter()
-            .find(|(w, _)| w.page == self.visible && changed(&w.name))
-            .filter(|_| !self.frames.is_multiple_of(3));
-        let (widget, maxl) = match urgent {
-            Some(&found) => found,
+        let urgent = if self.frames.is_multiple_of(3) {
+            None
+        } else {
+            self.fields
+                .iter()
+                .find(|&&(i, _)| widgets[i].page == visible && changed(i))
+                .copied()
+        };
+        let (index, maxl) = match urgent {
+            Some(found) => found,
             None => {
                 // Refresh two frames of the visible page for each other one.
-                let mut order: Vec<_> = fields
+                let on_page: Vec<_> = self
+                    .fields
                     .iter()
-                    .filter(|(w, _)| w.page == self.visible)
+                    .filter(|&&(i, _)| widgets[i].page == visible)
+                    .copied()
                     .collect();
-                let on_page = order.clone();
-                order.extend(on_page);
-                order.extend(fields.iter().filter(|(w, _)| w.page != self.visible));
-                let &found = order[self.cursor % order.len()];
+                let off_page = self.fields.len() - on_page.len();
+                let cycle = on_page.len() * 2 + off_page;
+                let at = self.cursor % cycle.max(1);
                 self.cursor = self.cursor.wrapping_add(1);
-                found
+                if at < on_page.len() * 2 {
+                    on_page[at % on_page.len().max(1)]
+                } else {
+                    self.fields
+                        .iter()
+                        .filter(|&&(i, _)| widgets[i].page != visible)
+                        .nth(at - on_page.len() * 2)
+                        .copied()
+                        .unwrap_or(self.fields[0])
+                }
             }
         };
+        let widget = &self.layout.widgets[index];
         let text = values.get(&widget.name).cloned().unwrap_or_default();
         let mut frame = encode_text(widget.page, widget.id, &text, maxl);
         frame.extend_from_slice(&self.terminator);
-        let name = widget.name.clone();
         self.port.write_all(&frame)?;
-        self.sent.insert(name, text);
+        self.sent.insert(widget.name.clone(), text);
         Ok(())
     }
 }
@@ -170,6 +208,7 @@ pub fn run(
     sensors: Vec<SensorSpec>,
     shared: Shared,
     backend: Box<dyn Backend>,
+    admin_pin: Option<wifi::Secret>,
 ) {
     let (requests, responses) = wifi::spawn_worker(backend);
     loop {
@@ -188,17 +227,25 @@ pub fn run(
             "hmi: driving screen on {} at {} baud",
             settings.port, settings.baud
         );
-        let mut screen = Screen::new(port, Ui::new(sensors.clone()), settings.terminator.clone());
+        let ui = Ui::new(sensors.clone()).with_admin_pin(admin_pin.clone());
+        let mut screen = Screen::new(port, ui, settings.terminator.clone());
+        let mut values = HashMap::new();
+        let mut rendered: Option<Instant> = None;
         let error = loop {
+            let mut touched = false;
             match screen.poll_touches() {
                 Ok(new) => new.into_iter().for_each(|r| {
                     let _ = requests.send(r);
                 }),
                 Err(e) => break e,
             }
+            if screen.take_touched() {
+                touched = true;
+            }
             loop {
                 match responses.try_recv() {
                     Ok(response) => {
+                        touched = true;
                         if let Some(event) = wifi_event(&response) {
                             lock(&shared).note(event);
                         }
@@ -211,7 +258,10 @@ pub fn run(
                     }
                 }
             }
-            let values = screen.ui.render(&lock(&shared));
+            if touched || rendered.is_none_or(|at| at.elapsed() >= RENDER_EVERY) {
+                values = screen.ui.render(&lock(&shared));
+                rendered = Some(Instant::now());
+            }
             if let Err(e) = screen.send_next(&values) {
                 break e;
             }

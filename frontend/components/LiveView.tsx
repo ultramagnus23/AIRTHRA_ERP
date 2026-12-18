@@ -26,6 +26,18 @@ interface SensorState {
 
 const MAX_SPARKLINE_POINTS = 40;
 
+const CATALOGUE_IDS = new Set(SENSOR_MANIFEST.map((s) => s.sensor_id));
+
+// Units for installed sensors that have no register tag in SENSOR_MANIFEST,
+// copied from edge-rs/sensors.json. An id missing here shows without a unit.
+const UNCATALOGUED_UNITS: [RegExp, string][] = [
+  [/^(temp_probe_|TE_)/, "C"],
+  [/^PT_/, "bar"],
+  [/^LE_/, "cm"],
+  [/^pm/, "ug/m3"],
+  [/^o2_pct$/, "%"],
+];
+
 // "tiles" (the Live tab: sensor grid + trend chart) and "diagram" (the
 // P&ID tab: the process schematic alone) share this component rather than
 // duplicating the WS-subscription/history-buffer logic - see
@@ -120,6 +132,10 @@ export default function LiveView({
   }, [plantId]);
 
   const byId = (id: string) => readings[id];
+  // Anything the plant sends must be visible, even before it has a register tag.
+  const uncatalogued = Object.keys(readings)
+    .filter((id) => !CATALOGUE_IDS.has(id))
+    .sort();
   const pidReading = (id: string, unit: string) => {
     const r = byId(id);
     return r ? { value: r.value, flag: r.flag, unit } : undefined;
@@ -225,6 +241,31 @@ export default function LiveView({
               </section>
             );
           })}
+
+          {uncatalogued.length > 0 && (
+            <section>
+              <h2 className="mb-3 flex items-baseline gap-2 font-mono text-xs tracking-[0.15em] text-mist uppercase">
+                Other sensors reporting
+                <span className="text-[10px] tracking-normal normal-case">
+                  {uncatalogued.length} with no register tag assigned yet, shown by sensor id
+                </span>
+              </h2>
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-4">
+                {uncatalogued.map((id, i) => (
+                  <SensorTile
+                    key={id}
+                    index={i}
+                    label={id}
+                    unit={UNCATALOGUED_UNITS.find(([re]) => re.test(id))?.[1] ?? ""}
+                    value={readings[id].value}
+                    flag={readings[id].flag}
+                    ts={readings[id].ts}
+                    history={history[id] ?? []}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
 
           <section>
             <h2 className="mb-3 flex items-baseline gap-2 font-mono text-xs tracking-[0.15em] text-mist uppercase">

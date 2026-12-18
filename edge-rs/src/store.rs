@@ -73,6 +73,30 @@ impl Store {
         Ok(changed as u64)
     }
 
+    /// Writes readings with `from <= ts < to` as JSON lines; returns the count.
+    pub fn export(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        sensor: Option<&str>,
+        out: &mut impl std::io::Write,
+    ) -> Result<u64> {
+        let mut query = self.db.prepare(
+            "SELECT payload FROM readings
+             WHERE ts >= ?1 AND ts < ?2
+               AND (?3 IS NULL OR json_extract(payload, '$.sensor_id') = ?3)
+             ORDER BY ts, id",
+        )?;
+        let mut rows = query.query(params![from.unwrap_or(""), to.unwrap_or("~"), sensor])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            let payload: String = row.get(0)?;
+            writeln!(out, "{payload}")?;
+            count += 1;
+        }
+        Ok(count)
+    }
+
     /// Drops delivered history older than the retention window. Undelivered
     /// rows are kept for four times as long to ride out long outages.
     pub fn prune(&self, now: OffsetDateTime, retention_days: i64) -> Result<()> {
@@ -120,6 +144,23 @@ mod tests {
         assert_eq!(store.unsent_count().unwrap(), 1);
         store.prune(now, 7).unwrap();
         assert_eq!(store.unsent(10).unwrap()[0].0, rows[1].0);
+        let mut out = Vec::new();
+        let today = &rfc3339(now)[..10];
+        assert_eq!(
+            store
+                .export(Some(today), None, Some("s"), &mut out)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store
+                .export(None, None, Some("other"), &mut Vec::new())
+                .unwrap(),
+            0
+        );
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("\"sensor_id\":\"s\""));
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }

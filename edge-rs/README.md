@@ -71,7 +71,7 @@ HMI_PORT=/dev/serial0 ./target/release/airthra-edge hmi-probe
    sudo install edge-rs/target/release/airthra-edge /opt/airthra-edge/
    sudo install -m 644 edge-rs/sensors.json /opt/airthra-edge/
    sudo install -m 644 edge/*_map.json /opt/airthra-edge/maps/
-   sudo install -m 600 edge-rs/deploy/airthra-edge.env.example /etc/airthra-edge.env
+   sudo install -m 600 -o root -g root edge-rs/deploy/airthra-edge.env.example /etc/airthra-edge.env
    sudo install -m 644 edge-rs/deploy/50-airthra-network.rules /etc/polkit-1/rules.d/
    sudo install -m 644 edge-rs/deploy/airthra-edge.service /etc/systemd/system/
    ```
@@ -80,8 +80,15 @@ HMI_PORT=/dev/serial0 ./target/release/airthra-edge hmi-probe
    ```bash
    sudo install -m 644 ca.crt /etc/airthra-edge-ca.crt
    ```
-   Then edit `/etc/airthra-edge.env` (set `MQTT_HOST`, or nothing is posted),
-   and find wiring faults:
+   Then edit `/etc/airthra-edge.env`: set `MQTT_HOST` (or nothing is posted)
+   and `HMI_ADMIN_PIN` (or Wi-Fi cannot be changed from the screen). Files the
+   daemon itself reads (`MQTT_EDGE_PASSWORD_FILE`, client certificate and key)
+   must be `root:airthra` mode `640`. Find the real wiring values, then wiring
+   faults:
+   ```bash
+   sudo -u airthra env MAPS_DIR=/opt/airthra-edge/maps /opt/airthra-edge/airthra-edge discover --modbus
+   sudo env MAPS_DIR=/opt/airthra-edge/maps /opt/airthra-edge/airthra-edge discover --write
+   ```
    ```bash
    sudo -u airthra env MAPS_DIR=/opt/airthra-edge/maps SENSORS_FILE=/opt/airthra-edge/sensors.json /opt/airthra-edge/airthra-edge check
    ```
@@ -115,25 +122,81 @@ A screen loaded before this page existed needs the new `.TFT`.
 | `BAD REG` | Modbus device rejected the register; try `"register_type": "input"` |
 | `BAD CRC` / `BAD DATA` | Garbled reply: check wiring, baud, termination |
 | `FAULT` | PT100 amplifier fault |
+| `LOOP LOW` / `LOOP HI` | 4-20 mA loop below 3.6 mA (open, dead transmitter) or above 21 mA (short) |
 | `RANGE!` / `STUCK!` | Value outside its range, or a temperature probe repeating itself |
 | `OLD` | No update for 30 seconds |
 | `CLOCK BAD` (top line) | Pi clock is wrong; readings are shown but not recorded |
 
 ## Wi-Fi from the screen
 
-WI-FI → SCAN → tap a network → PASSWORD → type → JOIN. If joining fails the
-previous network is restored. Joining a different network drops remote (SSH)
-sessions. Anyone who can touch the screen can change the network, and the
-password is briefly visible to local users in the process list while joining.
+Changing the network is locked behind `HMI_ADMIN_PIN`. WI-FI → SCAN shows
+`ENTER PIN`; go to PASSWORD, type the PIN (it is never shown, even with SHOW)
+and press JOIN. The screen stays unlocked for 5 minutes after the last touch.
+Three wrong PINs lock the keypad for a minute, doubling with each further
+wrong PIN up to an hour. With no PIN set, the screen cannot change Wi-Fi.
+
+Once unlocked: SCAN → tap a network → PASSWORD → type → JOIN. If joining fails
+the previous network is restored. Joining a different network drops remote
+(SSH) sessions. The password is handed to `nmcli` on its standard input, so it
+never appears in the process list.
+
+## Finding the real wiring values
+
+Map entries the installer has not filled in show `NOT SET` instead of a made-up
+value. `airthra-edge discover` (service stopped) finds what is connected:
+
+| What | How |
+|---|---|
+| DS18B20 probes | Lists every ROM id with its live temperature; `--write` fills placeholder ids in `onewire_map.json` (a `.bak` is kept). Warm one probe in your hand to tell which is which |
+| Serial adapters | Lists `ttyUSB`/`ttyACM` ports with their stable `/dev/serial/by-id` names. Use those in the maps: `ttyUSB` numbers can swap on reboot |
+| PMS7003 | Finds the adapter streaming its frames |
+| Modbus (`--modbus`) | Scans addresses 1-247 on every bus and lists those that answer |
+
+## Accuracy
+
+- Modbus registers of one device are read in a single block per cycle, with one
+  retry on noise, and proper 3.5-character frame gaps. `baud` can be set per bus.
+- Waveshare 4-20 mA channels (`"signal": "4-20mA"`) are checked against NAMUR
+  NE43: below 3.6 mA shows `LOOP LOW` (open loop, dead transmitter), above
+  21 mA `LOOP HI`, instead of a plausible-looking wrong number.
+- PT100: full Callendar-Van Dusen (IEC 60751) below 0 C as well as above, 2/3/4
+  wire and 50/60 Hz filter settings, decoded fault bits, latched faults cleared.
+  Set `r_ref` to the value printed on each board.
+- DS18B20: every probe converts at once (`therm_bulk_read`), so 15 probes take
+  under a second per cycle instead of 11 s. Values outside -55..125 C and
+  duplicated ROM ids are rejected.
+- `sensors.json` accepts `cal_scale` / `cal_offset` (two-point field
+  calibration against a reference instrument) and `median` (odd window; 3
+  removes single-sample spikes on the 4-20 mA loops).
+
+## Relays
+
+```bash
+sudo systemctl stop airthra-edge   # the bus is opened exclusively
+airthra-edge relay relay3_cems_pump on --bus /dev/ttyUSB0
+```
+
+The module's echo is checked, so success means the module confirmed the write.
+`relay4_damper_magnet` is the NC fail-safe (ON holds the damper closed) and
+needs `--yes-i-know-this-is-the-damper`. Relays are never driven by the screen,
+MQTT or any network input.
+
+## Exporting the local log
+
+```bash
+airthra-edge export --from 2026-11-29 --to 2026-11-30 --sensor PT_05 > pt05.jsonl
+```
 
 ## Differences from the Python daemon
 
 - The sensor list comes from `sensors.json`, not Postgres. The Pi no longer
   needs database access. Update the file when sensors change.
-- No web dashboard yet, and no relay control (`edge/actuator.py`).
+- No web dashboard: it served every reading unauthenticated on port 8080. Use
+  the screen's status page, `export`, or the cloud.
 - MQTT TLS requires a broker certificate with a subjectAltName. Re-run
   `MQTT_CN=<broker host> bash docker/mosquitto/gen_certs.sh`, redeploy the
   broker certificate and copy the new `ca.crt` to the Pi.
+- Security notes: [SECURITY.md](SECURITY.md).
 
 ## Develop
 

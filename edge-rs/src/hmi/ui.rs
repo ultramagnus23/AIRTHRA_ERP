@@ -5,12 +5,40 @@ use super::layout::{KEY_SLOTS, LIVE_ROWS, LOG_COLS, LOG_ROWS, WIFI_ROWS};
 use crate::model::{Quality, SensorSpec, State};
 use crate::wifi::{Network, Request, Response, Secret};
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A reading older than this is shown as old rather than current.
 const STALE_AFTER: Duration = Duration::from_secs(30);
 const MAX_PASSWORD: usize = 63;
 const PASSWORD_VISIBLE: usize = 24;
+/// Wi-Fi changes stay unlocked this long after the last touch.
+const UNLOCK_IDLE: Duration = Duration::from_secs(300);
+/// Wrong PINs allowed before the keypad locks out.
+const FREE_ATTEMPTS: u32 = 3;
+/// First lockout; doubles with every further wrong PIN, up to an hour.
+const LOCKOUT: Duration = Duration::from_secs(60);
+const MAX_LOCKOUT: Duration = Duration::from_secs(3600);
+
+/// Compares without an early exit, so timing does not reveal the PIN.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for (i, x) in a.iter().enumerate() {
+        diff |= usize::from(x ^ b.get(i % b.len().max(1)).copied().unwrap_or(0));
+    }
+    diff == 0
+}
+
+/// Who may change the network from the screen.
+enum Guard {
+    /// No PIN configured: Wi-Fi cannot be changed from the screen.
+    Disabled,
+    Pin {
+        pin: Secret,
+        unlocked_until: Option<Instant>,
+        failures: u32,
+        locked_until: Option<Instant>,
+    },
+}
 
 /// Every printable ASCII character, in layers of `KEY_SLOTS`.
 const LAYERS: [&str; 5] = [
@@ -34,6 +62,7 @@ pub struct Ui {
     busy: bool,
     ssid: String,
     ip: String,
+    guard: Guard,
 }
 
 impl Ui {
@@ -51,6 +80,91 @@ impl Ui {
             busy: false,
             ssid: String::new(),
             ip: String::new(),
+            guard: Guard::Disabled,
+        }
+    }
+
+    /// Requires this PIN (typed on the keypad, then JOIN) before any Wi-Fi
+    /// scan or join. Without one, the network cannot be changed from the screen.
+    pub fn with_admin_pin(mut self, pin: Option<Secret>) -> Self {
+        self.guard = match pin {
+            Some(pin) if !pin.0.is_empty() => Guard::Pin {
+                pin,
+                unlocked_until: None,
+                failures: 0,
+                locked_until: None,
+            },
+            _ => Guard::Disabled,
+        };
+        self
+    }
+
+    /// True while Wi-Fi changes are allowed; every touch extends the window.
+    fn unlocked(&mut self) -> bool {
+        let now = Instant::now();
+        match &mut self.guard {
+            Guard::Disabled => false,
+            Guard::Pin { unlocked_until, .. } => match unlocked_until {
+                Some(until) if *until > now => {
+                    *until = now + UNLOCK_IDLE;
+                    true
+                }
+                _ => {
+                    *unlocked_until = None;
+                    false
+                }
+            },
+        }
+    }
+
+    fn locked_message(&self) -> &'static str {
+        match self.guard {
+            Guard::Disabled => "WIFI LOCKED",
+            Guard::Pin { .. } => "ENTER PIN",
+        }
+    }
+
+    /// Same as typing `pin` on the keypad and pressing JOIN while locked.
+    pub fn enter_pin(&mut self, pin: &str) {
+        self.password = pin.to_string();
+        self.try_pin();
+    }
+
+    /// Checks the keypad entry as the admin PIN.
+    fn try_pin(&mut self) {
+        let now = Instant::now();
+        let entry = std::mem::take(&mut self.password);
+        self.show_password = false;
+        let Guard::Pin {
+            pin,
+            unlocked_until,
+            failures,
+            locked_until,
+        } = &mut self.guard
+        else {
+            self.message = "WIFI LOCKED".into();
+            return;
+        };
+        if locked_until.is_some_and(|t| t > now) {
+            self.message = "WAIT, LOCKED".into();
+            return;
+        }
+        if same(entry.as_bytes(), pin.0.as_bytes()) {
+            *failures = 0;
+            *locked_until = None;
+            *unlocked_until = Some(now + UNLOCK_IDLE);
+            self.message = "UNLOCKED".into();
+            return;
+        }
+        *failures += 1;
+        eprintln!("hmi: wrong Wi-Fi PIN entered ({} in a row)", failures);
+        if *failures >= FREE_ATTEMPTS {
+            let doublings = (*failures - FREE_ATTEMPTS).min(6);
+            let wait = (LOCKOUT * 2u32.pow(doublings)).min(MAX_LOCKOUT);
+            *locked_until = Some(now + wait);
+            self.message = "WAIT, LOCKED".into();
+        } else {
+            self.message = "WRONG PIN".into();
         }
     }
 
@@ -72,6 +186,10 @@ impl Ui {
             "prev" => self.live_page = (self.live_page + self.live_pages() - 1) % self.live_pages(),
             "next" => self.live_page = (self.live_page + 1) % self.live_pages(),
             "scan" if !self.busy => {
+                if !self.unlocked() {
+                    self.message = self.locked_message().into();
+                    return None;
+                }
                 self.busy = true;
                 self.message = "SCANNING...".into();
                 return Some(Request::Scan);
@@ -119,6 +237,10 @@ impl Ui {
 
     fn join(&mut self) -> Option<Request> {
         if self.busy {
+            return None;
+        }
+        if !self.unlocked() {
+            self.try_pin();
             return None;
         }
         let Some(network) = self.selected.clone() else {
@@ -285,7 +407,15 @@ impl Ui {
         }
 
         // Keypad.
-        let target = self.selected.as_ref().map_or("", |n| n.ssid.as_str());
+        let unlocked = matches!(
+            self.guard,
+            Guard::Pin { unlocked_until: Some(t), .. } if t > Instant::now()
+        );
+        let target = if unlocked {
+            self.selected.as_ref().map_or("", |n| n.ssid.as_str())
+        } else {
+            "ADMIN PIN"
+        };
         for i in 0..3 {
             set(
                 format!("target{i}"),
@@ -293,7 +423,7 @@ impl Ui {
             );
         }
         let skip = self.password.len().saturating_sub(PASSWORD_VISIBLE);
-        let visible: String = if self.show_password {
+        let visible: String = if self.show_password && unlocked {
             self.password.chars().skip(skip).collect()
         } else {
             "*".repeat(self.password.len() - skip)
@@ -384,6 +514,9 @@ mod tests {
                 min_valid: Some(0.0),
                 max_valid: Some(10.0),
                 interface: None,
+                cal_scale: None,
+                cal_offset: None,
+                median: None,
             })
             .collect()
     }
@@ -395,6 +528,14 @@ mod tests {
             secured,
             active: false,
         }
+    }
+
+    fn unlocked_ui(n: usize) -> Ui {
+        let mut ui = Ui::new(sensors(n)).with_admin_pin(Some(Secret("4711pin".into())));
+        type_text(&mut ui, "4711pin");
+        assert_eq!(ui.press("join"), None);
+        assert_eq!(ui.message, "UNLOCKED");
+        ui
     }
 
     fn type_text(ui: &mut Ui, text: &str) {
@@ -447,7 +588,7 @@ mod tests {
 
     #[test]
     fn scan_pick_type_and_join() {
-        let mut ui = Ui::new(sensors(1));
+        let mut ui = unlocked_ui(1);
         assert_eq!(ui.press("scan"), Some(Request::Scan));
         assert_eq!(ui.press("scan"), None, "no double scan while busy");
         ui.wifi_result(Response::Scanned(Ok(vec![network("Plant WiFi", true)])));
@@ -473,7 +614,7 @@ mod tests {
 
     #[test]
     fn open_network_joins_without_password_and_failures_are_shown() {
-        let mut ui = Ui::new(sensors(1));
+        let mut ui = unlocked_ui(1);
         ui.wifi_result(Response::Scanned(Ok(vec![network("Guest", false)])));
         ui.press("pick0");
         assert_eq!(
@@ -485,6 +626,42 @@ mod tests {
         );
         ui.wifi_result(Response::Connected(Err("bad".into())));
         assert_eq!(ui.render(&State::default())["kmsg"], "JOIN FAILED");
+    }
+
+    #[test]
+    fn wifi_needs_the_pin_and_wrong_pins_lock_out() {
+        let mut ui = Ui::new(sensors(1));
+        assert_eq!(ui.press("scan"), None, "no PIN configured: never");
+        assert_eq!(ui.message, "WIFI LOCKED");
+        type_text(&mut ui, "anything");
+        assert_eq!(ui.press("join"), None);
+
+        let mut ui = Ui::new(sensors(1)).with_admin_pin(Some(Secret("4711pin".into())));
+        assert_eq!(ui.press("scan"), None);
+        assert_eq!(ui.message, "ENTER PIN");
+        ui.press("show");
+        type_text(&mut ui, "4711pi");
+        assert_eq!(
+            ui.render(&State::default())["pass0"],
+            "******",
+            "PIN never shown"
+        );
+        assert_eq!(ui.render(&State::default())["target0"], "ADMIN PIN");
+        ui.press("join");
+        assert_eq!(ui.message, "WRONG PIN");
+        for _ in 0..2 {
+            type_text(&mut ui, "0000");
+            ui.press("join");
+        }
+        assert_eq!(ui.message, "WAIT, LOCKED");
+        type_text(&mut ui, "4711pin");
+        ui.press("join");
+        assert_eq!(
+            ui.message, "WAIT, LOCKED",
+            "right PIN refused during lockout"
+        );
+        assert_eq!(ui.press("scan"), None);
+        assert!(same(b"abc", b"abc") && !same(b"abc", b"abd") && !same(b"ab", b"abc"));
     }
 
     #[test]

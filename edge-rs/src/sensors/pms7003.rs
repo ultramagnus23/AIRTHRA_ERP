@@ -55,6 +55,11 @@ fn next_frame(port: &mut impl Read, limit: Duration) -> std::io::Result<Option<[
     Ok(None)
 }
 
+/// One frame from an already open port, for discovery.
+pub fn read_once(port: &mut impl Read) -> Option<[u16; 3]> {
+    next_frame(port, Duration::from_secs(3)).ok().flatten()
+}
+
 pub struct Pms {
     device: String,
     channels: BTreeMap<String, Channel>,

@@ -75,6 +75,7 @@ fn rows_are_marked_sent_only_after_the_broker_acknowledges() {
         username: "u".into(),
         password: "test-only".into(),
         ca_cert: None,
+        client_auth: None,
     };
     let path = database.clone();
     std::thread::spawn(move || airthra_edge::uplink::run(config, "p1".into(), path, shared));

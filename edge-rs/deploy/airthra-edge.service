@@ -1,20 +1,62 @@
 [Unit]
 Description=Airthra edge daemon (sensors, touchscreen, MQTT)
-After=NetworkManager.service
+After=NetworkManager.service time-sync.target
 Wants=NetworkManager.service
 
 [Service]
+Type=notify
+NotifyAccess=main
+# Restarted if the sensor loop stops delivering readings for this long.
+WatchdogSec=90
 User=airthra
+Group=airthra
 SupplementaryGroups=dialout spi
 EnvironmentFile=/etc/airthra-edge.env
+# Lets the service user start every 1-Wire conversion at once (therm_bulk_read).
+# '+' runs this one step as root; '-' keeps going on kernels without the file.
+ExecStartPre=-+/bin/sh -c 'for f in /sys/bus/w1/devices/w1_bus_master*/therm_bulk_read; do [ -e "$f" ] && chgrp airthra "$f" && chmod g+w "$f"; done; true'
 ExecStart=/opt/airthra-edge/airthra-edge run
 StateDirectory=airthra-edge
+StateDirectoryMode=0700
+UMask=0077
 Restart=always
 RestartSec=5
+
+# Sandbox. The daemon needs serial ports, SPI, 1-Wire sysfs, nmcli (D-Bus)
+# and outbound TCP to the broker; everything else is denied.
 NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+DevicePolicy=closed
+DeviceAllow=char-ttyUSB rw
+DeviceAllow=char-ttyACM rw
+DeviceAllow=char-ttyAMA rw
+DeviceAllow=char-ttyS rw
+DeviceAllow=char-spi rw
+LimitNOFILE=256
+TasksMax=64
+MemoryMax=128M
 
 [Install]
 WantedBy=multi-user.target

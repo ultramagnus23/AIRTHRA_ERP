@@ -26,6 +26,48 @@ pub struct SensorSpec {
     pub min_valid: Option<f64>,
     pub max_valid: Option<f64>,
     pub interface: Option<String>,
+    /// Field calibration, applied to the driver's value: `value * cal_scale + cal_offset`.
+    /// Set from a two-point check against a reference instrument.
+    #[serde(default)]
+    pub cal_scale: Option<f64>,
+    #[serde(default)]
+    pub cal_offset: Option<f64>,
+    /// Median of the last N good samples (odd, 1..=9). 3 removes single-sample
+    /// spikes on noisy analogue loops at the cost of one sample of lag.
+    #[serde(default)]
+    pub median: Option<usize>,
+}
+
+impl SensorSpec {
+    /// Applies the field calibration to a raw driver value.
+    pub fn calibrate(&self, raw: f64) -> f64 {
+        raw * self.cal_scale.unwrap_or(1.0) + self.cal_offset.unwrap_or(0.0)
+    }
+
+    /// The median window, forced odd and capped so a typo cannot add minutes of lag.
+    pub fn median_window(&self) -> usize {
+        let n = self.median.unwrap_or(1).clamp(1, 9);
+        if n.is_multiple_of(2) {
+            n + 1
+        } else {
+            n
+        }
+    }
+}
+
+/// Median of a small window; `None` when empty.
+pub fn median(values: &[f64]) -> Option<f64> {
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
+        return None;
+    }
+    sorted.sort_by(f64::total_cmp);
+    let mid = sorted.len() / 2;
+    Some(if sorted.len() % 2 == 1 {
+        sorted[mid]
+    } else {
+        (sorted[mid - 1] + sorted[mid]) / 2.0
+    })
 }
 
 /// Why a read produced no value. `short` is what the touchscreen shows
@@ -173,6 +215,9 @@ mod tests {
             min_valid: Some(0.0),
             max_valid: Some(14.0),
             interface: Some("modbus".into()),
+            cal_scale: None,
+            cal_offset: None,
+            median: None,
         }
     }
 
@@ -184,5 +229,17 @@ mod tests {
         let failed = classify(&spec(), Err(Fault::new("NO REPLY", "timeout")));
         assert_eq!(failed.quality, Quality::CommError);
         assert_eq!(failed.value, None);
+    }
+
+    #[test]
+    fn calibration_and_median() {
+        let mut s = spec();
+        s.cal_scale = Some(1.02);
+        s.cal_offset = Some(-0.1);
+        assert!((s.calibrate(7.0) - 7.04).abs() < 1e-9);
+        s.median = Some(4);
+        assert_eq!(s.median_window(), 5);
+        assert_eq!(median(&[1.0, 50.0, 2.0]), Some(2.0));
+        assert_eq!(median(&[]), None);
     }
 }

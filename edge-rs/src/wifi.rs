@@ -1,6 +1,7 @@
 //! Wi-Fi control through NetworkManager's `nmcli`.
 
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -132,6 +133,33 @@ fn nmcli(args: &[&str]) -> Result<String, String> {
     }
 }
 
+/// Runs nmcli with `--ask`, answering its password prompt on stdin. The
+/// password never appears in the process list (`/proc/<pid>/cmdline`).
+fn nmcli_with_secret(args: &[&str], secret: &Secret) -> Result<String, String> {
+    let mut child = Command::new("nmcli")
+        .env("LC_ALL", "C.UTF-8")
+        .arg("--ask")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run nmcli: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A failed write means nmcli did not ask; its exit status says why.
+        let _ = stdin.write_all(secret.0.as_bytes());
+        let _ = stdin.write_all(b"\n");
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("nmcli did not finish: {e}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
 fn active_wifi_profile() -> Option<String> {
     let listing = nmcli(&["-t", "-f", "TYPE,NAME", "connection", "show", "--active"]).ok()?;
     listing
@@ -166,16 +194,17 @@ impl Backend for NetworkManager {
     /// Joins a network. On failure the previous connection is restored and any
     /// half-made profile removed, so a typo cannot strand the unit.
     fn connect(&mut self, ssid: &str, password: Option<&Secret>) -> Result<(), String> {
-        if ssid.starts_with('-') {
-            return Err("network names starting with '-' are not supported".into());
+        if ssid.starts_with('-') || ssid.chars().any(char::is_control) || ssid.len() > 32 {
+            return Err("unsupported network name".into());
         }
         let previous = active_wifi_profile();
         let existed = profile_exists(ssid);
-        let mut args = vec!["--wait", "30", "device", "wifi", "connect", ssid];
-        if let Some(secret) = password {
-            args.extend(["password", secret.0.as_str()]);
+        let args = ["--wait", "30", "device", "wifi", "connect", ssid];
+        let result = match password {
+            Some(secret) => nmcli_with_secret(&args, secret),
+            None => nmcli(&args),
         }
-        let result = nmcli(&args).map(|_| ());
+        .map(|_| ());
         if result.is_err() {
             if !existed && profile_exists(ssid) {
                 let _ = nmcli(&["connection", "delete", "id", ssid]);
