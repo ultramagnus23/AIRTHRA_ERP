@@ -29,7 +29,8 @@ RELAY MAP (Sheet 6 - confirmed 2026-09-13):
                     without knowing what closing the damper does to the
                     process at that exact moment - see main()'s
                     --yes-i-know-this-is-the-damper gate below.
-  Relay 5 (coil 4): 230V KOH solenoid, NO
+  Relay 5 (coil 4): 5V magnet, NO (rewired on site 27 Dec 2026; was the
+                    230V KOH solenoid)
   Relay 6 (coil 5): 3-phase contactor coil (motor start permissive), NO
   Coils 6-7: unused/spare on this build.
 """
@@ -56,7 +57,7 @@ RELAY_MAP = {
     "relay2_solenoid2": (1, False),
     "relay3_cems_pump": (2, False),
     "relay4_damper_magnet": (3, True),  # NC fail-safe - see module docstring above
-    "relay5_koh_solenoid": (4, False),
+    "relay5_magnet": (4, False),
     "relay6_contactor": (5, False),
 }
 

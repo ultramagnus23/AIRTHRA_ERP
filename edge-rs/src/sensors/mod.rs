@@ -1,6 +1,7 @@
 //! Sensor polling. Every bus runs on its own thread and each result is
 //! published as soon as it arrives, so one dead device cannot blank the rest.
 
+pub mod gpio;
 pub mod max31865;
 pub mod modbus;
 pub mod onewire;
@@ -112,6 +113,12 @@ pub fn build(sensors: &[SensorSpec], maps: &Path) -> Result<Vec<Box<dyn Poller>>
     rtds = filter(rtds, &mut claim)?;
     if !rtds.is_empty() {
         pollers.push(Box::new(max31865::Max31865::new(rtds)));
+    }
+
+    let mut lines = load_map::<gpio::Line>(&maps.join("gpio_map.json"))?;
+    lines = filter(lines, &mut claim)?;
+    if !lines.is_empty() {
+        pollers.push(Box::new(gpio::GpioSensors::new(lines)));
     }
 
     let unwired: Vec<String> = sensors

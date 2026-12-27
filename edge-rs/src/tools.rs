@@ -198,7 +198,8 @@ pub fn discover(maps: &Path, write: bool, scan_modbus: bool, skip: &[String]) ->
     Ok(())
 }
 
-/// The 12 V Modbus relay module (slave 2), from schematic sheet 6.
+/// The 12 V Modbus relay module (slave 2): schematic sheet 6, updated on
+/// site 27 Dec 2026 (relay 5 now drives a 5 V magnet).
 pub const RELAY_SLAVE: u8 = 2;
 pub const RELAYS: [(&str, u16, bool); 6] = [
     ("relay1_solenoid1", 0, false),
@@ -206,7 +207,7 @@ pub const RELAYS: [(&str, u16, bool); 6] = [
     ("relay3_cems_pump", 2, false),
     // NC fail-safe: ON holds the damper closed, OFF (or power loss) opens it.
     ("relay4_damper_magnet", 3, true),
-    ("relay5_koh_solenoid", 4, false),
+    ("relay5_magnet", 4, false),
     ("relay6_contactor", 5, false),
 ];
 
@@ -234,6 +235,69 @@ pub fn relay(name: &str, state: &str, bus: &str, damper_confirmed: bool) -> Resu
         .map_err(|f| anyhow::anyhow!("{}: {}", f.short, f.detail))?;
     println!("{name} (coil {coil}) is now {state}; the relay module confirmed the write");
     Ok(())
+}
+
+/// The Waveshare 8-channel analog module (slave 1). Each channel has a mode
+/// register at 0x1000 + channel - 1; the value sets what its data register
+/// holds: millivolts for the voltage modes, microamps for the current modes.
+pub const ANALOG_SLAVE: u8 = 1;
+pub const ANALOG_MODES: [(&str, u16); 5] = [
+    ("0-5v", 0),
+    ("1-5v", 1),
+    ("0-20ma", 2),
+    ("4-20ma", 3),
+    ("raw", 4),
+];
+
+fn mode_name(value: u16) -> String {
+    ANALOG_MODES
+        .iter()
+        .find(|(_, v)| *v == value)
+        .map_or_else(|| format!("unknown ({value})"), |(n, _)| (*n).to_string())
+}
+
+/// The mode register value for a mode name such as `0-5v`.
+pub fn analog_mode_value(name: &str) -> Result<u16> {
+    let wanted = name.to_ascii_lowercase();
+    match ANALOG_MODES.iter().find(|(n, _)| *n == wanted) {
+        Some(&(_, value)) => Ok(value),
+        None => {
+            let names: Vec<&str> = ANALOG_MODES.iter().map(|m| m.0).collect();
+            bail!("mode {name}: use one of {}", names.join(", "))
+        }
+    }
+}
+
+/// Shows every channel's input mode and, with `set`, changes one first.
+/// The module also has a jumper per channel inside the case: on for current,
+/// off for voltage. The mode register alone does not move it.
+pub fn analog_mode(bus: &str, slave: u8, set: Option<(u8, &str)>) -> Result<()> {
+    let as_error = |f: crate::model::Fault| anyhow::anyhow!("{}: {}", f.short, f.detail);
+    let mut port = modbus::open(bus, 9600).map_err(as_error)?;
+    if let Some((channel, mode)) = set {
+        anyhow::ensure!((1..=8).contains(&channel), "channel {channel}: use 1 to 8");
+        let value = analog_mode_value(mode)?;
+        let address = 0x1000 + u16::from(channel) - 1;
+        modbus::write_register(port.as_mut(), 9600, slave, address, value).map_err(as_error)?;
+        println!("channel {channel} set to {mode}; the module confirmed the write");
+    }
+    let modes = modbus::transact(port.as_mut(), 9600, slave, 0x03, 0x1000, 8).map_err(as_error)?;
+    for (i, value) in modes.iter().enumerate() {
+        println!("  AI{}: {}", i + 1, mode_name(*value));
+    }
+    Ok(())
+}
+
+/// Scale and offset for a pH board read in millivolts, from its readings in
+/// pH 7 and pH 4 buffer: pH = mV * scale + offset.
+pub fn ph_calibration(mv_at_7: f64, mv_at_4: f64) -> Result<(f64, f64)> {
+    anyhow::ensure!(
+        (mv_at_7 - mv_at_4).abs() >= 100.0,
+        "the two buffers read only {:.0} mV apart; check the probe and that the buffers are pH 7 and pH 4",
+        (mv_at_7 - mv_at_4).abs()
+    );
+    let scale = (7.0 - 4.0) / (mv_at_7 - mv_at_4);
+    Ok((scale, 7.0 - scale * mv_at_7))
 }
 
 /// Accepts a date or timestamp prefix such as `2026-11-29` or `2026-11-29T10:00`.
@@ -265,6 +329,21 @@ mod tests {
     }
 
     #[test]
+    fn analog_modes_and_ph_calibration() {
+        assert_eq!(analog_mode_value("0-5V").unwrap(), 0);
+        assert_eq!(analog_mode_value("4-20mA").unwrap(), 3);
+        assert!(analog_mode_value("10v").is_err());
+        assert_eq!(mode_name(2), "0-20ma");
+        assert!(mode_name(9).contains("unknown"));
+        // A typical pH-4502C board: 2500 mV at pH 7, 3040 mV at pH 4.
+        let (scale, offset) = ph_calibration(2500.0, 3040.0).unwrap();
+        assert!((2500.0 * scale + offset - 7.0).abs() < 1e-9);
+        assert!((3040.0 * scale + offset - 4.0).abs() < 1e-9);
+        assert!((2770.0 * scale + offset - 5.5).abs() < 1e-9);
+        assert!(ph_calibration(2500.0, 2550.0).is_err());
+    }
+
+    #[test]
     fn relay_guards() {
         assert!(relay("relay4_damper_magnet", "on", "/nowhere", false)
             .unwrap_err()
@@ -272,6 +351,7 @@ mod tests {
             .contains("REFUSING"));
         assert!(relay("nope", "on", "/nowhere", false).is_err());
         assert!(relay("relay1_solenoid1", "maybe", "/nowhere", false).is_err());
+        assert!(relay("relay5_koh_solenoid", "on", "/nowhere", false).is_err());
         assert!(timestamp_bound("2026-11-29T10:00").is_ok());
         assert!(timestamp_bound("x' OR 1=1").is_err());
     }
