@@ -3,8 +3,8 @@
   {"sensor_id": "SO2_out", "unit": "ppm", "min_valid": 0, "max_valid": 500, "interface": "modbus"},
   {"sensor_id": "pH", "unit": "pH", "min_valid": 0, "max_valid": 14, "interface": "modbus"},
   {"sensor_id": "temp_C", "unit": "C", "min_valid": -10, "max_valid": 200, "interface": "modbus"},
-  {"sensor_id": "level_KOH_tank", "unit": "%", "min_valid": 0, "max_valid": 100, "interface": "modbus"},
-  {"sensor_id": "level_K2SO3_tank", "unit": "%", "min_valid": 0, "max_valid": 100, "interface": "modbus"},
+  {"sensor_id": "level_KOH_tank", "unit": "%", "min_valid": 0, "max_valid": 100, "interface": "gpio", "median": 3},
+  {"sensor_id": "level_K2SO3_tank", "unit": "%", "min_valid": 0, "max_valid": 100, "interface": "gpio", "median": 3},
   {"sensor_id": "flow", "unit": "m3/h", "min_valid": 0, "max_valid": 500, "interface": "modbus"},
   {"sensor_id": "temp_probe_01", "unit": "C", "min_valid": -10, "max_valid": 200, "interface": "onewire"},
   {"sensor_id": "temp_probe_02", "unit": "C", "min_valid": -10, "max_valid": 200, "interface": "onewire"},
@@ -30,5 +30,10 @@
   {"sensor_id": "PT_08", "unit": "bar", "min_valid": 0, "max_valid": 6.0, "interface": "modbus", "median": 3},
   {"sensor_id": "LE_01", "unit": "cm", "min_valid": 0, "max_valid": 403.2258064516129, "interface": "modbus", "median": 3},
   {"sensor_id": "TE_08", "unit": "C", "min_valid": -20, "max_valid": 250, "interface": "spi"},
-  {"sensor_id": "TE_09", "unit": "C", "min_valid": -20, "max_valid": 250, "interface": "spi"}
+  {"sensor_id": "TE_09", "unit": "C", "min_valid": -20, "max_valid": 250, "interface": "spi"},
+  {"sensor_id": "flow_1", "unit": "L/min", "min_valid": 0, "max_valid": 30, "interface": "gpio"},
+  {"sensor_id": "flow_2", "unit": "L/min", "min_valid": 0, "max_valid": 30, "interface": "gpio"},
+  {"sensor_id": "level_probe_1", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"},
+  {"sensor_id": "level_probe_2", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"},
+  {"sensor_id": "level_probe_3", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"}
 ]

@@ -23,6 +23,11 @@ const USAGE: &str = "usage: airthra-edge <command>
                      --write fills placeholder probe ids in onewire_map.json
   relay NAME on|off [--bus PORT] [--yes-i-know-this-is-the-damper]
                      switch one relay on the Modbus relay module (slave 2)
+  analog-mode [CHANNEL MODE] [--bus PORT] [--slave N]
+                     show the Waveshare analog module's channel modes, or set
+                     one (MODE is 0-5v, 1-5v, 0-20ma, 4-20ma or raw)
+  ph-cal MV_AT_PH7 MV_AT_PH4
+                     print the pH scale and offset for modbus_map.json
   export [--from T] [--to T] [--sensor ID]
                      print recorded readings as JSON lines (T is UTC, e.g. 2026-11-29)
   hmi-probe          test the screen link: send a value, print what comes back
@@ -71,6 +76,38 @@ fn main() -> Result<()> {
                 &bus,
                 args.iter().any(|a| a == "--yes-i-know-this-is-the-damper"),
             )
+        }
+        Some("analog-mode") => {
+            let bus = option(&args, "--bus")
+                .map(str::to_string)
+                .or_else(|| std::env::var("ANALOG_BUS").ok())
+                .or_else(|| std::env::var("RELAY_BUS").ok())
+                .unwrap_or_else(|| "/dev/ttyUSB0".into());
+            let slave = match option(&args, "--slave") {
+                Some(n) => n.parse().context("--slave takes a number")?,
+                None => tools::ANALOG_SLAVE,
+            };
+            let set = match (args.get(1), args.get(2)) {
+                (Some(channel), Some(mode)) if !channel.starts_with("--") => Some((
+                    channel.parse().context("CHANNEL is a number from 1 to 8")?,
+                    mode.as_str(),
+                )),
+                _ => None,
+            };
+            tools::analog_mode(&bus, slave, set)
+        }
+        Some("ph-cal") => {
+            let (Some(at7), Some(at4)) = (args.get(1), args.get(2)) else {
+                bail!("usage: airthra-edge ph-cal MV_AT_PH7 MV_AT_PH4");
+            };
+            let (scale, offset) = tools::ph_calibration(
+                at7.parse().context("MV_AT_PH7 is a number")?,
+                at4.parse().context("MV_AT_PH4 is a number")?,
+            )?;
+            println!(
+                "In modbus_map.json, entry pH: \"scale\": {scale:.7}, \"offset\": {offset:.4}"
+            );
+            Ok(())
         }
         Some("export") => {
             let config = Config::load(true)?;

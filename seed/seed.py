@@ -77,8 +77,8 @@ PLANT = {
 
 # tag, kind, unit, min_valid, max_valid, interface
 #
-# interface is one of 'modbus' | 'onewire' | 'pms7003' | 'unconfirmed'
-# (migrations/versions/0015_sensor_interface.py) - it's how edge/daemon.py's
+# interface is one of 'modbus' | 'onewire' | 'pms7003' | 'spi' | 'gpio' |
+# 'unconfirmed' (migrations/versions/0015, 0016 and 0017) - it's how edge/daemon.py's
 # CompositeSensorSource decides which real poller a sensor belongs to. A row
 # with interface='unconfirmed' is tracked (visible in the manifest, in
 # dashboards, in alarm config) but deliberately excluded from real-mode
@@ -115,8 +115,8 @@ SENSORS = [
     ("SO2_out", "SO2_out", "ppm", 0, 500, "modbus"),
     ("pH", "pH", "pH", 0, 14, "modbus"),
     ("temp_C", "temperature", "C", -10, 200, "modbus"),
-    ("level_KOH_tank", "level", "%", 0, 100, "modbus"),
-    ("level_K2SO3_tank", "level", "%", 0, 100, "modbus"),
+    ("level_KOH_tank", "level", "%", 0, 100, "gpio"),  # JSN-SR04T ultrasonic, edge/gpio_map.json
+    ("level_K2SO3_tank", "level", "%", 0, 100, "gpio"),  # JSN-SR04T ultrasonic, edge/gpio_map.json
     ("flow", "flow", "m3/h", 0, 500, "modbus"),
 ] + [
     (f"temp_probe_{i:02d}", "temperature", "C", -10, 200, "onewire") for i in range(1, 16)
@@ -145,6 +145,15 @@ SENSORS = [
     # TODO narrow these once real values are being observed.
     ("TE_08", "temperature", "C", -20, 250, "spi"),  # E-102 FFE stripper feed temp
     ("TE_09", "temperature", "C", -20, 250, "spi"),  # E-102 FFE lean solvent temp
+] + [
+    # Wired straight to the Pi's GPIO pins on site, 27 Dec 2026 (see
+    # edge/gpio_map.json). The Rust daemon reads these; the Python daemon
+    # does not.
+    ("flow_1", "flow", "L/min", 0, 30, "gpio"),  # YF-S201, 1-30 L/min rated
+    ("flow_2", "flow", "L/min", 0, 30, "gpio"),
+    ("level_probe_1", "level_switch", "wet", 0, 1, "gpio"),  # conductive probe: 1 = wet
+    ("level_probe_2", "level_switch", "wet", 0, 1, "gpio"),
+    ("level_probe_3", "level_switch", "wet", 0, 1, "gpio"),
 ]
 
 # name, grade, density_kg_m3, rate_per_kg, hsn

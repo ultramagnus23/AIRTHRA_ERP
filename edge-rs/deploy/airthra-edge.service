@@ -10,7 +10,7 @@ NotifyAccess=main
 WatchdogSec=90
 User=airthra
 Group=airthra
-SupplementaryGroups=dialout spi
+SupplementaryGroups=dialout spi gpio
 EnvironmentFile=/etc/airthra-edge.env
 # Lets the service user start every 1-Wire conversion at once (therm_bulk_read).
 # '+' runs this one step as root; '-' keeps going on kernels without the file.
@@ -22,7 +22,7 @@ UMask=0077
 Restart=always
 RestartSec=5
 
-# Sandbox. The daemon needs serial ports, SPI, 1-Wire sysfs, nmcli (D-Bus)
+# Sandbox. The daemon needs serial ports, SPI, GPIO, 1-Wire sysfs, nmcli (D-Bus)
 # and outbound TCP to the broker; everything else is denied.
 NoNewPrivileges=true
 CapabilityBoundingSet=
@@ -54,6 +54,9 @@ DeviceAllow=char-ttyACM rw
 DeviceAllow=char-ttyAMA rw
 DeviceAllow=char-ttyS rw
 DeviceAllow=char-spi rw
+# Flow meters, ultrasonic levels and level probes on the GPIO header.
+DeviceAllow=char-gpiochip rw
+DeviceAllow=/dev/gpiomem rw
 LimitNOFILE=256
 TasksMax=64
 MemoryMax=128M

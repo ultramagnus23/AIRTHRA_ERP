@@ -52,7 +52,7 @@ cargo build --release --locked --manifest-path edge-rs/Cargo.toml
 ```
 
 ```bash
-sudo useradd --system --no-create-home -G dialout,spi airthra
+sudo useradd --system --no-create-home -G dialout,spi,gpio airthra
 sudo install -d /opt/airthra-edge/maps
 sudo install edge-rs/target/release/airthra-edge /opt/airthra-edge/
 sudo install -m 644 edge-rs/sensors.json /opt/airthra-edge/
@@ -100,10 +100,13 @@ shifter. Load the layout as in
 | Probe wire | Pi pin |
 |---|---|
 | Data | 3 (GPIO2) |
-| VDD | 1 (**3.3V**, not 5V) |
-| GND | 9 |
+| VDD | 17 (**3.3V**, not 5V) |
+| GND | 14 |
 
-All share the three wires. GPIO2 has a 1.8 kΩ pull-up on the board. Check the
+All share the three wires (as wired on site, 27 Dec 2026). GPIO2 has a 1.8 kΩ
+pull-up on the board, and a 4.7 kΩ resistor from pin 3 to 3.3 V is fitted too.
+`/boot/firmware/config.txt` must have exactly one line
+`dtoverlay=w1-gpio,gpiopin=2` (not `gpiopin=4`), and I2C must stay off. Check the
 wire colours on your probes' datasheet. Connect **one new probe at a time**:
 
 ```bash
@@ -141,11 +144,13 @@ unique.
 | 1 | Waveshare 8-ch analog | 1 | IN1 `PT_01`, IN2 `PT_05`, IN3 `PT_08`, IN4 `LE_01`, IN7 `o2_pct` |
 | 1 | SO2 inlet | 3 (confirm register) | `SO2_in` |
 | 1 | SO2 outlet | 4 (confirm register) | `SO2_out` |
-| 1 or 2 | not yet known | **set in the map** | `pH` |
-| 2 | not yet known | **set in the map** | `temp_C`, `flow`, `level_KOH_tank`, `level_K2SO3_tank` |
+| 1 | Waveshare 8-ch analog | 1 | IN8 `pH` (0-5 V mode, see below) |
+| 2 | not yet known | **set in the map** | `temp_C`, `flow` |
 
 Take each address, register, data type and scale from that device's datasheet.
-The relay module (address 2) is not driven by the Rust daemon.
+The relay module (address 2) is not driven by the daemon, only by the `relay`
+command: relays 1 and 2 are the 12 V valves, relay 4 the damper magnet and
+relay 5 the 5 V magnet.
 
 For the 4-20 mA transmitters, follow the Waveshare module's manual for loop
 power and set the channels to 4-20 mA mode. The map expects raw microamps
@@ -159,6 +164,41 @@ ls -l /dev/serial/by-id/
 
 Put the full `/dev/serial/by-id/...` path in `bus`. Identical adapters without
 serial numbers need `/dev/serial/by-path/` instead.
+
+### pH board on Waveshare IN8
+
+The pH board (pH-4502C type) gives 0 to 5 V, about 2.5 V at pH 7. V+ to 5 V,
+G to GND, Po to the Waveshare's AI8+, AI8- to GND. Channel 8 must read
+voltage:
+
+1. Power off, open the Waveshare case and **remove channel 8's jumper** (on =
+   current, off = voltage).
+2. With the service stopped, set the channel's mode and check all eight:
+   ```bash
+   sudo -u airthra /opt/airthra-edge/airthra-edge analog-mode 8 0-5v --bus /dev/serial/by-id/BUS-1-NAME
+   ```
+3. Calibrate: put the probe in pH 7 buffer and note the millivolts, then pH 4.
+   `airthra-edge ph-cal MV7 MV4` prints the `scale` and `offset` for the `pH`
+   entry in `modbus_map.json`. To see millivolts, set the `pH` entry's scale to
+   1 and offset to 0 for the readings, then put the printed values back.
+
+### Sensors on the GPIO header (`gpio_map.json`)
+
+Pins in the map are BCM GPIO numbers. 3.3 V only: the Pi's pins are not 5 V
+tolerant.
+
+| Sensor | Wiring (header pin) | Map entry |
+|---|---|---|
+| Flow 1 (YF-S201) | red 1 (3.3 V), black 9, yellow 11 (GPIO17) | `flow_1`, L/min |
+| Flow 2 (YF-S201) | red 1, black 9, yellow 13 (GPIO27) | `flow_2`, L/min |
+| KOH tank ultrasonic | VCC 1, GND 20, Trig 22 (GPIO25), Echo 18 (GPIO24) | `level_KOH_tank`, % |
+| K2SO3 tote ultrasonic | VCC 1, GND 20, Trig 36 (GPIO16), Echo 38 (GPIO20) | `level_K2SO3_tank`, % |
+| Level probes 1 to 3 | rods to 29, 31, 37 (GPIO5, 6, 26), common rod to 39 | `level_probe_1..3`, 1 = wet |
+
+The ultrasonic levels read `NOT SET` until `empty_cm` and `full_cm` are set:
+the distance from the sensor face to the liquid with the tank empty and full.
+`check` prints the distance it measures, so read it with the tank at a known
+level. The sensor cannot see closer than about 25 cm.
 
 ### PMS7003 (its own USB-to-TTL adapter, 3.3 V logic)
 

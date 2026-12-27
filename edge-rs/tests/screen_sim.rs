@@ -145,9 +145,9 @@ fn live_values_then_wifi_change_entirely_from_the_screen() {
     sim.wait_for("name0", "SO2_in");
     sim.wait_for("value0", "1234.5");
     sim.wait_for("state0", "ppm");
-    sim.wait_for("pageno", "1/4");
+    sim.wait_for("pageno", "1/5");
     sim.touch("next");
-    sim.wait_for("pageno", "2/4");
+    sim.wait_for("pageno", "2/5");
 
     sim.state.note("pH NO REPLY");
     sim.state.published = 99;

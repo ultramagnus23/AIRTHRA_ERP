@@ -5,6 +5,7 @@
   "_comment_relay_module": "The 12V Modbus relay module (damper + solenoid control) is at slave 0x02, function codes 0x05 (write single coil) / 0x0F (write multiple), coils 0-7 = Relay 1-8, ON=0xFF00/OFF=0x0000 - confirmed 2026-09-13. This is a WRITE-only actuator, not a polled sensor, so it has no entry in this read-oriented map - see edge/actuator.py for the relay control module, and Sheet 6 of the schematic for what each of the 6 wired relays actually does (including Relay 4's safety-critical NC/fail-safe wiring for the damper magnet - do not test that one casually).",
   "_comment_o2": "The ASAIR AO-03 O2 sensor (Waveshare IN7 = register 6, per Sheet 4) - see _comment_waveshare above. scale/offset now derived from its real 1-25% Vol linear range across the 4-20mA loop (AO-03's own datasheet), replacing the earlier register=0 placeholder.",
   "_comment_ambiguous": "NOT added below, still genuinely unclear, do not guess: 'Winsen SO2 (clean stack)' on Waveshare IN5 (register 4) appears to duplicate the already-configured Sangbay SO2 (Low) direct-Modbus sensor (SO2_out, slave 0x04) - two different manufacturers/interfaces for what reads as the same physical measurement. 'Winsen CO' on IN6 (register 5) is a genuinely new sensor with no prior manifest entry, but the schematic itself says its scaling is 'from analog voltage output' rather than a plain 4-20mA loop like the others, so the scale/offset math above doesn't obviously apply - confirm which SO2 source is authoritative and CO's actual scaling before wiring either into the manifest.",
+  "_comment_gpio_moves": "27 Dec 2026: level_KOH_tank and level_K2SO3_tank are now JSN-SR04T ultrasonic sensors on the Pi's GPIO pins, so they moved to edge/gpio_map.json. pH moved from the placeholder slave 0 to the Waveshare module (slave 1) channel AI8 = register 7, which must be in 0-5 V mode (`airthra-edge analog-mode 8 0-5v`) with that channel's jumper inside the case removed. The value is millivolts; scale/offset turn it into pH. The defaults below assume a pH-4502C board (2500 mV at pH 7, -180 mV per pH); run `airthra-edge ph-cal MV_AT_PH7 MV_AT_PH4` after measuring pH 7 and pH 4 buffers and put its scale and offset here.",
   "SO2_in": {
     "bus": "/dev/ttyUSB0",
     "slave_id": 3,
@@ -29,38 +30,16 @@
   },
   "pH": {
     "bus": "/dev/ttyUSB0",
-    "slave_id": 0,
-    "register": 0,
+    "slave_id": 1,
+    "register": 7,
     "register_type": "holding",
     "count": 1,
     "datatype": "int16",
-    "scale": 1.0,
-    "offset": 0.0,
+    "scale": -0.0055556,
+    "offset": 20.8889,
     "word_order": "big"
   },
   "temp_C": {
-    "bus": "/dev/ttyUSB1",
-    "slave_id": 0,
-    "register": 0,
-    "register_type": "holding",
-    "count": 1,
-    "datatype": "int16",
-    "scale": 1.0,
-    "offset": 0.0,
-    "word_order": "big"
-  },
-  "level_KOH_tank": {
-    "bus": "/dev/ttyUSB1",
-    "slave_id": 0,
-    "register": 0,
-    "register_type": "holding",
-    "count": 1,
-    "datatype": "int16",
-    "scale": 1.0,
-    "offset": 0.0,
-    "word_order": "big"
-  },
-  "level_K2SO3_tank": {
     "bus": "/dev/ttyUSB1",
     "slave_id": 0,
     "register": 0,

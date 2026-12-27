@@ -66,7 +66,7 @@ HMI_PORT=/dev/serial0 ./target/release/airthra-edge hmi-probe
    ```
 4. Install:
    ```bash
-   sudo useradd --system --no-create-home -G dialout,spi airthra
+   sudo useradd --system --no-create-home -G dialout,spi,gpio airthra
    sudo install -d /opt/airthra-edge/maps
    sudo install edge-rs/target/release/airthra-edge /opt/airthra-edge/
    sudo install -m 644 edge-rs/sensors.json /opt/airthra-edge/
@@ -123,6 +123,7 @@ A screen loaded before this page existed needs the new `.TFT`.
 | `BAD CRC` / `BAD DATA` | Garbled reply: check wiring, baud, termination |
 | `FAULT` | PT100 amplifier fault |
 | `LOOP LOW` / `LOOP HI` | 4-20 mA loop below 3.6 mA (open, dead transmitter) or above 21 mA (short) |
+| `NO ECHO` / `TOO NEAR` | Ultrasonic level: no surface found, or the liquid is closer than about 25 cm |
 | `RANGE!` / `STUCK!` | Value outside its range, or a temperature probe repeating itself |
 | `OLD` | No update for 30 seconds |
 | `CLOCK BAD` (top line) | Pi clock is wrong; readings are shown but not recorded |
@@ -178,8 +179,20 @@ airthra-edge relay relay3_cems_pump on --bus /dev/ttyUSB0
 
 The module's echo is checked, so success means the module confirmed the write.
 `relay4_damper_magnet` is the NC fail-safe (ON holds the damper closed) and
-needs `--yes-i-know-this-is-the-damper`. Relays are never driven by the screen,
+needs `--yes-i-know-this-is-the-damper`. Relays 1 and 2 are the 12 V valves
+and `relay5_magnet` the 5 V magnet. Relays are never driven by the screen,
 MQTT or any network input.
+
+## Waveshare channel modes and pH
+
+```bash
+sudo systemctl stop airthra-edge
+airthra-edge analog-mode --bus /dev/ttyUSB0          # show AI1..AI8
+airthra-edge analog-mode 8 0-5v --bus /dev/ttyUSB0   # pH board on AI8
+airthra-edge ph-cal 2510 3050                         # mV in pH 7 and pH 4 buffer
+```
+
+A voltage channel also needs its jumper inside the case removed.
 
 ## Exporting the local log
 

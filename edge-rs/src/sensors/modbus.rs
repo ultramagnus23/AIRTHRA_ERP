@@ -231,31 +231,50 @@ pub fn write_coil(
     on: bool,
 ) -> Result<(), Fault> {
     let frame = request(slave, 0x05, coil, if on { 0xFF00 } else { 0x0000 });
-    std::thread::sleep(frame_gap(baud));
-    port.clear(ClearBuffer::Input).map_err(port_fault)?;
-    port.write_all(&frame).map_err(port_fault)?;
-    check_coil_echo(port, &frame)
+    send_and_check_echo(port, baud, &frame)
 }
 
-/// Reads the reply to a write-coil request: an exact echo, or an exception.
+/// Writes one holding register (function 0x06) and checks the device's echo.
+pub fn write_register(
+    port: &mut dyn SerialPort,
+    baud: u32,
+    slave: u8,
+    address: u16,
+    value: u16,
+) -> Result<(), Fault> {
+    let frame = request(slave, 0x06, address, value);
+    send_and_check_echo(port, baud, &frame)
+}
+
+fn send_and_check_echo(port: &mut dyn SerialPort, baud: u32, frame: &[u8; 8]) -> Result<(), Fault> {
+    std::thread::sleep(frame_gap(baud));
+    port.clear(ClearBuffer::Input).map_err(port_fault)?;
+    port.write_all(frame).map_err(port_fault)?;
+    check_coil_echo(port, frame)
+}
+
+/// Reads the reply to a single write (0x05 or 0x06): an exact echo, or an exception.
 pub fn check_coil_echo(port: &mut (impl Read + ?Sized), frame: &[u8; 8]) -> Result<(), Fault> {
     let silent = |e: std::io::Error| Fault::new("NO REPLY", format!("slave {}: {e}", frame[0]));
     let mut echo = [0u8; 8];
     port.read_exact(&mut echo[..5]).map_err(silent)?;
-    if echo[0] == frame[0] && echo[1] == 0x85 {
+    if echo[0] == frame[0] && echo[1] == frame[1] | 0x80 {
         if crc16(&echo[..3]).to_le_bytes() != echo[3..5] {
             return Err(Fault::new("BAD CRC", "exception reply checksum mismatch"));
         }
         return Err(Fault::new(
             "BAD REG",
-            format!("relay module rejected the write with exception {}", echo[2]),
+            format!(
+                "slave {} rejected the write with exception {}",
+                frame[0], echo[2]
+            ),
         ));
     }
     port.read_exact(&mut echo[5..]).map_err(silent)?;
     if echo != *frame {
         return Err(Fault::new(
             "BAD DATA",
-            format!("relay echo {echo:02X?} does not match the request"),
+            format!("echo {echo:02X?} does not match the request"),
         ));
     }
     Ok(())
