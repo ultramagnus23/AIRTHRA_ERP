@@ -35,6 +35,11 @@ pub struct Config {
     /// RTC_FITTED=true when a battery-backed DS3231 is wired and its overlay enabled.
     pub rtc_fitted: bool,
     pub mqtt: Option<Mqtt>,
+    /// INTERLOCKS_ARMED=true lets the interlocks switch the motor relays.
+    /// Off by default: the daemon then only shows and logs what it would do.
+    pub interlocks_armed: bool,
+    /// Serial port of the Modbus relay module (RELAY_BUS).
+    pub relay_bus: String,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -181,6 +186,8 @@ impl Config {
                 }),
             rtc_fitted: flag("RTC_FITTED"),
             mqtt,
+            interlocks_armed: !mock && flag("INTERLOCKS_ARMED"),
+            relay_bus: var("RELAY_BUS").unwrap_or_else(|| "/dev/ttyUSB0".into()),
         })
     }
 }

@@ -1,0 +1,43 @@
+{
+  "_comment": "Motor interlocks (edge-rs/src/interlock.rs). EVERY NUMBER AND EVERY MOTOR-TO-SENSOR LINK HERE IS A STARTING GUESS from the FEED register and the 2 Jan 2027 plan: check each one against the plant before setting INTERLOCKS_ARMED=true. Coil N = relay N+1. Coil 3 (relay 4, the damper's fail-safe) is refused.",
+  "_comment_wiring": "run_coil: the relay's COM and NO go in series with the motor starter's stop circuit (or the VFD's enable/stop input), so relay OFF stops the motor and it needs its own Start again. slow_coil: COM and NO across the VFD's multi-speed input, ON = the drive's preset slow speed. The relays only switch control circuits, never motor power.",
+  "_comment_actions": "action slow or stop. latch true: stays stopped until `airthra-edge trip-reset MOTOR`. on_bad_data: what to do when the reading is missing, faulty or older than stale_s. ignore_after_start_s: time after the permit comes back during which the trip is ignored (pressure building).",
+  "relay_slave": 2,
+  "stale_s": 10,
+  "startup_hold_s": 10,
+  "motors": {
+    "P-101": {
+      "run_coil": 6,
+      "slow_coil": 7,
+      "note": "Screw (progressive cavity) pump on its VFD. Relay 7 = run permit, relay 8 = preset slow speed."
+    },
+    "P-103": {
+      "run_coil": 5,
+      "note": "KOH motive pump, direct-on-line starter. Relay 6 = run permit in the starter's stop circuit."
+    }
+  },
+  "trips": [
+    {"id": "PT05_high", "sensor": "PT_05", "above": 4.0, "clear_band": 0.3, "motor": "P-101", "action": "slow", "for_s": 3, "on_bad_data": "run",
+     "note": "Discharge pressure rising: slow the screw pump. Bad data is left to PT05_high_high."},
+    {"id": "PT05_high_high", "sensor": "PT_05", "above": 5.0, "motor": "P-101", "action": "stop", "for_s": 1, "latch": true,
+     "note": "Blocked discharge on a positive-displacement pump: stop. A dead transmitter also stops it, because nothing else sees the pressure."},
+    {"id": "PT05_low", "sensor": "PT_05", "below": 0.3, "motor": "P-101", "action": "stop", "for_s": 10, "latch": true, "ignore_after_start_s": 30, "on_bad_data": "run",
+     "note": "No discharge pressure while permitted: lost suction, dry running or worn stator."},
+    {"id": "LE01_low", "sensor": "LE_01", "below": 50, "clear_band": 5, "motor": "P-101", "action": "slow", "for_s": 5, "on_bad_data": "run",
+     "note": "T-101 sump low (cm of liquid over the transmitter): slow the screw pump."},
+    {"id": "LE01_low_low", "sensor": "LE_01", "below": 30, "motor": "P-101", "action": "stop", "for_s": 3, "latch": true,
+     "note": "FEED: hard trip 300 mm above the N4 suction. Check the cm value against where the transmitter sits."},
+    {"id": "PT08_low", "sensor": "PT_08", "below": 0.5, "motor": "P-103", "action": "stop", "for_s": 10, "latch": true, "ignore_after_start_s": 30, "on_bad_data": "run",
+     "note": "No Venturi motive pressure while permitted: P-103 lost suction or is dry running."},
+    {"id": "PT08_high", "sensor": "PT_08", "above": 5.0, "motor": "P-103", "action": "stop", "for_s": 2, "latch": true,
+     "note": "Venturi blocked. A dead transmitter also stops P-103."}
+  ],
+  "float_pairs": [
+    {"id": "sump_floats", "low": "float_1", "high": "float_2", "motor": "P-101",
+     "empty": "stop", "between": "run", "full": "run", "fault": "stop", "for_s": 3, "latch_empty": true,
+     "note": "Float 1 low, float 2 high, assumed in the T-101 sump. Empty = dry run: stop and latch."},
+    {"id": "koh_tank_floats", "low": "float_3", "high": "float_4", "motor": "P-103",
+     "empty": "stop", "between": "run", "full": "run", "fault": "stop", "for_s": 3, "latch_empty": true,
+     "note": "Float 3 low, float 4 high, assumed in the KOH tank that P-103 draws from. Full only matters to whatever fills the tank."}
+  ]
+}

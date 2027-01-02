@@ -8,6 +8,13 @@
 //! - **level_probe**: a bare conductive rod on an input with the Pi's pull-up,
 //!   the tank's common rod to ground. Liquid joins the two and pulls the pin
 //!   low, so low reads 1 (wet) and high reads 0 (dry).
+//! - **float**: a float switch, one wire on an input with the Pi's pull-up,
+//!   the other to GND. Reads 1 when liquid has reached the float. A float
+//!   whose contact closes as the liquid lifts it (`closes_when: "lifted"`)
+//!   reads 0 if its wire breaks, which is safe for a low-level switch. A
+//!   high-level switch is safer mounted the other way round (`"dropped"`: the
+//!   contact opens as the liquid lifts it), so a broken wire reads 1, "full",
+//!   and stops the fill instead of hiding an overflow.
 //!
 //! Pins are BCM GPIO numbers, not header pin numbers.
 
@@ -43,6 +50,28 @@ pub enum Line {
     LevelProbe {
         bcm: u8,
     },
+    Float {
+        bcm: u8,
+        closes_when: FloatContact,
+    },
+}
+
+/// Which way a float switch's contact closes.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FloatContact {
+    /// Closed (pin low) when the liquid lifts the float.
+    Lifted,
+    /// Closed (pin low) when the float hangs down, open when lifted.
+    Dropped,
+}
+
+/// 1 when liquid has reached the float, 0 when not.
+pub fn float_wet(pin_is_low: bool, contact: FloatContact) -> f64 {
+    match contact {
+        FloatContact::Lifted => wet(pin_is_low),
+        FloatContact::Dropped => wet(!pin_is_low),
+    }
 }
 
 fn yf_s201() -> f64 {
@@ -55,7 +84,9 @@ fn sound() -> f64 {
 impl Line {
     pub fn pins(&self) -> Vec<u8> {
         match self {
-            Line::Flow { bcm, .. } | Line::LevelProbe { bcm } => vec![*bcm],
+            Line::Flow { bcm, .. } | Line::LevelProbe { bcm } | Line::Float { bcm, .. } => {
+                vec![*bcm]
+            }
             Line::Ultrasonic { trig, echo, .. } => vec![*trig, *echo],
         }
     }
@@ -255,6 +286,9 @@ impl Poller for GpioSensors {
                 tank_percent(distance, empty_cm, full_cm)
             }
             Line::LevelProbe { bcm } => self.hw.is_low(bcm).map(wet),
+            Line::Float { bcm, closes_when } => {
+                self.hw.is_low(bcm).map(|low| float_wet(low, closes_when))
+            }
         }
     }
 }
@@ -466,6 +500,14 @@ mod tests {
             parse(r#"{"kind": "level_probe", "bcm": 5}"#),
             Line::LevelProbe { bcm: 5 }
         );
+        assert_eq!(
+            parse(r#"{"kind": "float", "bcm": 19, "closes_when": "dropped"}"#),
+            Line::Float {
+                bcm: 19,
+                closes_when: FloatContact::Dropped
+            }
+        );
+        assert!(serde_json::from_str::<Line>(r#"{"kind": "float", "bcm": 19}"#).is_err());
         assert!(serde_json::from_str::<Line>(r#"{"kind": "flow", "bcm": 17, "pin": 11}"#).is_err());
         assert!(serde_json::from_str::<Line>(r#"{"kind": "laser", "bcm": 17}"#).is_err());
     }
@@ -484,6 +526,11 @@ mod tests {
 
         assert_eq!(wet(true), 1.0);
         assert_eq!(wet(false), 0.0);
+        assert_eq!(float_wet(true, FloatContact::Lifted), 1.0);
+        assert_eq!(float_wet(false, FloatContact::Lifted), 0.0);
+        // A broken wire reads high: "full" on a dropped-contact high float.
+        assert_eq!(float_wet(false, FloatContact::Dropped), 1.0);
+        assert_eq!(float_wet(true, FloatContact::Dropped), 0.0);
     }
 
     #[test]

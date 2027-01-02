@@ -3,6 +3,7 @@
 
 pub mod config;
 pub mod hmi;
+pub mod interlock;
 pub mod model;
 pub mod notify;
 pub mod sensors;

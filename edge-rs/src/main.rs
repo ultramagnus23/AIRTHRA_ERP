@@ -1,5 +1,6 @@
 use airthra_edge::config::{self, Config};
 use airthra_edge::hmi::{self, layout::Layout, protocol::Parser, ui::Ui};
+use airthra_edge::interlock::{self, Action, Engine, Outputs, Plan};
 use airthra_edge::model::{
     classify, lock, median, rfc3339, Latest, Quality, Reading, SensorSpec, Shared, State,
 };
@@ -30,6 +31,10 @@ const USAGE: &str = "usage: airthra-edge <command>
                      print the pH scale and offset for modbus_map.json
   export [--from T] [--to T] [--sensor ID]
                      print recorded readings as JSON lines (T is UTC, e.g. 2026-11-29)
+  interlocks [--mock] print the motor interlock plan in interlocks.json, then
+                     read every sensor once and show what each motor would do
+  trip-reset MOTOR|all
+                     clear latched interlock trips on a running daemon
   hmi-probe          test the screen link: send a value, print what comes back
   hmi-layout [DIR]   write the screen editor project, build sheet and preview";
 
@@ -132,6 +137,24 @@ fn main() -> Result<()> {
             eprintln!("{n} readings");
             Ok(())
         }
+        Some("interlocks") => interlocks(&Config::load(mock)?),
+        Some("trip-reset") => {
+            let Some(motor) = args.get(1) else {
+                bail!("usage: airthra-edge trip-reset MOTOR|all");
+            };
+            let config = Config::load(true)?;
+            let plan = Plan::load(&config.maps_dir.join("interlocks.json"))?
+                .context("no interlocks.json in MAPS_DIR")?;
+            anyhow::ensure!(
+                motor == "all" || plan.motors.contains_key(motor),
+                "unknown motor {motor}; the plan has {}",
+                plan.motors.keys().cloned().collect::<Vec<_>>().join(", ")
+            );
+            std::fs::write(config.data_dir.join(RESET_FILE), motor)
+                .context("writing the reset request (run as the daemon's user)")?;
+            println!("asked the daemon to reset {motor}; it clears latches whose cause has gone");
+            Ok(())
+        }
         Some("hmi-probe") => probe(),
         Some("hmi-layout") => {
             let dir = args.get(1).map_or("edge-rs/hmi", String::as_str);
@@ -156,11 +179,164 @@ fn load_sensors(path: &Path) -> Result<Vec<SensorSpec>> {
 }
 
 fn pollers(config: &Config, sensors: &[SensorSpec]) -> Result<Vec<Box<dyn Poller>>> {
+    pollers_with_outputs(config, sensors, None)
+}
+
+fn pollers_with_outputs(
+    config: &Config,
+    sensors: &[SensorSpec],
+    relays: Option<(String, interlock::SharedOutputs)>,
+) -> Result<Vec<Box<dyn Poller>>> {
     if config.mock {
         Ok(vec![Box::new(sensors::Mock::new(sensors.to_vec()))])
     } else {
-        sensors::build(sensors, &config.maps_dir)
+        sensors::build_with_outputs(sensors, &config.maps_dir, relays)
     }
+}
+
+/// File in DATA_DIR through which `trip-reset` asks the daemon to clear latches.
+const RESET_FILE: &str = "trip-reset";
+
+/// The interlocks inside the daemon: evaluates twice a second, shows changes
+/// on the screen and in the log, and (armed) hands coil states to the relay bus.
+struct Interlocks {
+    engine: Engine,
+    outputs: Option<interlock::SharedOutputs>,
+    shown: std::collections::BTreeMap<String, (Action, String)>,
+    last_eval: Option<Instant>,
+    relay_fault_shown: bool,
+    started: Instant,
+    reset_file: std::path::PathBuf,
+}
+
+impl Interlocks {
+    fn tick(&mut self, shared: &Shared) {
+        if self
+            .last_eval
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        {
+            return;
+        }
+        self.last_eval = Some(Instant::now());
+        if let Ok(motor) = std::fs::read_to_string(&self.reset_file) {
+            let _ = std::fs::remove_file(&self.reset_file);
+            let motor = motor.trim().to_string();
+            let n = self.engine.reset(&motor);
+            lock(shared).note(format!("trip reset {motor}: {n} cleared"));
+            eprintln!("interlock: trip-reset {motor}, {n} latch(es) cleared");
+        }
+        let latest = lock(shared).latest.clone();
+        let decisions = self.engine.evaluate(&latest, Instant::now());
+        let armed = self.outputs.is_some();
+        for (motor, d) in &decisions {
+            let why = d.reasons.join("; ");
+            let changed = self.shown.get(motor).is_none_or(|(a, _)| *a != d.action);
+            if changed {
+                let verb = if armed { "" } else { "would " };
+                let line = format!("{motor} {verb}{}", d.action.word());
+                eprintln!(
+                    "interlock: {line}{}{why}",
+                    if why.is_empty() { "" } else { ": " }
+                );
+                lock(shared).note(line);
+            }
+            self.shown.insert(motor.clone(), (d.action, why));
+        }
+        if let Some(outputs) = &self.outputs {
+            let coils = self.engine.coils(&decisions);
+            let mut o = outputs.lock().unwrap_or_else(|e| e.into_inner());
+            o.desired = coils;
+            let silent =
+                o.last_ok.map_or(self.started.elapsed(), |t| t.elapsed()) > Duration::from_secs(10);
+            if silent && !self.relay_fault_shown {
+                let why = o.last_error.clone().unwrap_or_else(|| "no reply".into());
+                eprintln!("interlock: relay module not answering: {why}");
+                lock(shared).note("RELAYS NOT ANSWERING");
+            }
+            self.relay_fault_shown = silent;
+        }
+    }
+}
+
+fn interlocks(config: &Config) -> Result<()> {
+    let path = config.maps_dir.join("interlocks.json");
+    let plan = Plan::load(&path)?.with_context(|| format!("no {}", path.display()))?;
+    println!("Motors (relay N = coil N-1):");
+    for (name, m) in &plan.motors {
+        let slow = m
+            .slow_coil
+            .map(|c| format!(", slow = relay {}", c + 1))
+            .unwrap_or_default();
+        println!("  {name:<8} run permit = relay {}{slow}", m.run_coil + 1);
+    }
+    println!("Trips:");
+    for t in &plan.trips {
+        let limit = match (t.above, t.below) {
+            (Some(a), Some(b)) => format!("above {a} or below {b}"),
+            (Some(a), None) => format!("above {a}"),
+            (None, Some(b)) => format!("below {b}"),
+            (None, None) => String::new(),
+        };
+        println!(
+            "  {:<22} {} {limit} for {}s -> {} {}{} (bad data: {})",
+            t.id,
+            t.sensor,
+            t.for_s,
+            t.motor,
+            t.action.word(),
+            if t.latch { ", latched" } else { "" },
+            t.on_bad_data.word()
+        );
+    }
+    for p in &plan.float_pairs {
+        println!(
+            "  {:<22} {} (low) + {} (high) -> {}: empty {}, between {}, full {}, fault {}",
+            p.id,
+            p.low,
+            p.high,
+            p.motor,
+            p.empty.word(),
+            p.between.word(),
+            p.full.word(),
+            p.fault.word()
+        );
+    }
+
+    let sensors = load_sensors(&config.sensors_file)?;
+    let specs: HashMap<_, _> = sensors.iter().map(|s| (s.sensor_id.as_str(), s)).collect();
+    let mut latest = std::collections::BTreeMap::new();
+    for mut poller in pollers(config, &sensors)? {
+        poller.refresh();
+        for id in poller.sensor_ids() {
+            if let Some(spec) = specs.get(id.as_str()) {
+                latest.insert(
+                    id.clone(),
+                    classify(spec, poller.read(&id).map(|v| spec.calibrate(v))),
+                );
+            }
+        }
+    }
+    // One reading each, so debounce and start-up hold are skipped here.
+    let mut plan = plan;
+    plan.startup_hold_s = 0.0;
+    for t in &mut plan.trips {
+        t.for_s = 0.0;
+        t.ignore_after_start_s = 0.0;
+    }
+    for p in &mut plan.float_pairs {
+        p.for_s = 0.0;
+    }
+    let mut engine = Engine::new(plan);
+    let decisions = engine.evaluate(&latest, Instant::now());
+    println!("Now (one reading each, no relay is switched):");
+    for (motor, d) in &decisions {
+        println!(
+            "  {motor:<8} {:<5} {}",
+            d.action.word(),
+            d.reasons.join("; ")
+        );
+    }
+    Ok(())
 }
 
 /// Calibration then the median filter, before range classification.
@@ -373,8 +549,52 @@ fn run(config: Config) -> Result<()> {
         None => eprintln!("mqtt: off (set MQTT_HOST)"),
     }
 
+    let plan = Plan::load(&config.maps_dir.join("interlocks.json"))?;
+    let mut interlocks = plan.map(|plan| {
+        let armed = config.interlocks_armed;
+        let bus = plan
+            .relay_bus
+            .clone()
+            .unwrap_or_else(|| config.relay_bus.clone());
+        let outputs = armed.then(|| {
+            std::sync::Arc::new(std::sync::Mutex::new(Outputs {
+                slave: plan.relay_slave,
+                ..Outputs::default()
+            }))
+        });
+        let motors = plan.motors.len();
+        eprintln!(
+            "interlock: {motors} motors, {}",
+            if armed {
+                format!("ARMED: switching relays on {bus}")
+            } else {
+                "not armed: showing what it would do (INTERLOCKS_ARMED=true to switch relays)"
+                    .into()
+            }
+        );
+        lock(&shared).note(if armed {
+            "interlocks ARMED"
+        } else {
+            "interlocks: watch only"
+        });
+        (
+            Interlocks {
+                engine: Engine::new(plan),
+                outputs: outputs.clone(),
+                shown: Default::default(),
+                last_eval: None,
+                relay_fault_shown: false,
+                started: Instant::now(),
+                reset_file: config.data_dir.join(RESET_FILE),
+            },
+            outputs.map(|o| (bus, o)),
+        )
+    });
+    let relays = interlocks.as_mut().and_then(|(_, relays)| relays.take());
+    let mut interlocks = interlocks.map(|(i, _)| i);
+
     let (results_tx, results) = channel();
-    for poller in pollers(&config, &sensors)? {
+    for poller in pollers_with_outputs(&config, &sensors, relays)? {
         let (specs, tx, interval) = (specs.clone(), results_tx.clone(), config.poll_interval);
         let shared = shared.clone();
         std::thread::spawn(move || poll_loop(poller, specs, interval, tx, shared));
@@ -419,6 +639,9 @@ fn run(config: Config) -> Result<()> {
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => bail!("all sensor threads stopped"),
+        }
+        if let Some(interlocks) = interlocks.as_mut() {
+            interlocks.tick(&shared);
         }
         if last_reading.elapsed() < Duration::from_secs(60)
             && last_ping.is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
