@@ -33,7 +33,8 @@
   {"sensor_id": "TE_09", "unit": "C", "min_valid": -20, "max_valid": 250, "interface": "spi"},
   {"sensor_id": "flow_1", "unit": "L/min", "min_valid": 0, "max_valid": 30, "interface": "gpio"},
   {"sensor_id": "flow_2", "unit": "L/min", "min_valid": 0, "max_valid": 30, "interface": "gpio"},
-  {"sensor_id": "level_probe_1", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"},
-  {"sensor_id": "level_probe_2", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"},
-  {"sensor_id": "level_probe_3", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"}
+  {"sensor_id": "float_1", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"},
+  {"sensor_id": "float_2", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"},
+  {"sensor_id": "float_3", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"},
+  {"sensor_id": "float_4", "unit": "wet", "min_valid": 0, "max_valid": 1, "interface": "gpio"}
 ]

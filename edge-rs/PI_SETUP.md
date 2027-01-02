@@ -56,7 +56,7 @@ sudo useradd --system --no-create-home -G dialout,spi,gpio airthra
 sudo install -d /opt/airthra-edge/maps
 sudo install edge-rs/target/release/airthra-edge /opt/airthra-edge/
 sudo install -m 644 edge-rs/sensors.json /opt/airthra-edge/
-sudo install -m 644 edge/*_map.json /opt/airthra-edge/maps/
+sudo install -m 644 edge/*_map.json edge/interlocks.json /opt/airthra-edge/maps/
 sudo install -m 600 edge-rs/deploy/airthra-edge.env.example /etc/airthra-edge.env
 sudo install -m 644 edge-rs/deploy/50-airthra-network.rules /etc/polkit-1/rules.d/
 sudo install -m 644 edge-rs/deploy/airthra-edge.service /etc/systemd/system/
@@ -193,12 +193,57 @@ tolerant.
 | Flow 2 (YF-S201) | red 1, black 9, yellow 13 (GPIO27) | `flow_2`, L/min |
 | KOH tank ultrasonic | VCC 1, GND 20, Trig 22 (GPIO25), Echo 18 (GPIO24) | `level_KOH_tank`, % |
 | K2SO3 tote ultrasonic | VCC 1, GND 20, Trig 36 (GPIO16), Echo 38 (GPIO20) | `level_K2SO3_tank`, % |
-| Level probes 1 to 3 | rods to 29, 31, 37 (GPIO5, 6, 26), common rod to 39 | `level_probe_1..3`, 1 = wet |
+| Float switches 1 to 4 | one wire each to 29, 31, 37, 35 (GPIO5, 6, 26, 19), other wires to 39 (GND) | `float_1..4`, 1 = liquid at the float |
+
+Floats 1 (low) and 2 (high) go in the separator, both clamped to one
+stilling pipe so their heights stay fixed. Floats 3 and 4 are not placed yet,
+so `interlocks.json` doesn't use them.
+
+Each float needs both of its wires: one on its GPIO pin, one on GND. Set
+`closes_when` per float: `lifted` if its contact closes as the liquid lifts it,
+`dropped` if it opens. Use `dropped` for the high float of each tank, so a
+broken wire reads "full". Check each float with `airthra-edge check` while
+lifting it by hand.
 
 The ultrasonic levels read `NOT SET` until `empty_cm` and `full_cm` are set:
 the distance from the sensor face to the liquid with the tank empty and full.
 `check` prints the distance it measures, so read it with the tank at a known
 level. The sensor cannot see closer than about 25 cm.
+
+### Motor interlocks (`interlocks.json`)
+
+`interlocks.json` says which reading slows or stops which motor. Every relay
+contact it uses switches a **control circuit only**, never motor power:
+
+- **Starter (direct-on-line) motor**: the relay's COM and NO go in series with
+  the starter's Stop button, in the contactor coil circuit. Relay ON lets the
+  motor run once someone presses Start; relay OFF drops the contactor, and the
+  motor stays stopped until Start is pressed again.
+- **Motor on a VFD**: the run-permit relay's COM and NO go in series with the
+  drive's stop/enable input (3-wire control, or an "external stop" input set
+  to coast to stop). A second relay across a multi-speed input selects the
+  drive's preset slow speed.
+
+The mains side of every starter and drive is for a licensed electrician to
+wire and check. Check each relay's contact rating against the coil voltage it
+switches; a 415 V coil needs an interposing relay.
+
+The relay module keeps its last state if the Pi dies, so these software
+interlocks cannot stop a motor when the Pi is dead. Wire dry-run and
+overpressure protection for the screw pump directly as well (a low-level float
+or pressure switch in series with the same stop circuit).
+
+    # print the plan and what each motor would do now (stop the service first:
+    # it reads every sensor once)
+    sudo -u airthra env MAPS_DIR=/opt/airthra-edge/maps SENSORS_FILE=/opt/airthra-edge/sensors.json /opt/airthra-edge/airthra-edge interlocks
+    # clear latched trips on the running daemon once the cause is fixed
+    sudo -u airthra env MAPS_DIR=/opt/airthra-edge/maps DATA_DIR=/var/lib/airthra-edge /opt/airthra-edge/airthra-edge trip-reset P-101
+
+With `INTERLOCKS_ARMED` unset the daemon only shows and logs what it would do
+(`P-101 would STOP`). Watch it on the running plant first, then set
+`INTERLOCKS_ARMED=true` in the env file. Every motor is held stopped for
+`startup_hold_s` after the daemon starts, and a reading that is missing,
+faulty or older than `stale_s` counts as bad data.
 
 ### PMS7003 (its own USB-to-TTL adapter, 3.3 V logic)
 

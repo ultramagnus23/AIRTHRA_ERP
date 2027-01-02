@@ -151,9 +151,10 @@ SENSORS = [
     # does not.
     ("flow_1", "flow", "L/min", 0, 30, "gpio"),  # YF-S201, 1-30 L/min rated
     ("flow_2", "flow", "L/min", 0, 30, "gpio"),
-    ("level_probe_1", "level_switch", "wet", 0, 1, "gpio"),  # conductive probe: 1 = wet
-    ("level_probe_2", "level_switch", "wet", 0, 1, "gpio"),
-    ("level_probe_3", "level_switch", "wet", 0, 1, "gpio"),
+    ("float_1", "level_switch", "wet", 0, 1, "gpio"),  # float switch: 1 = liquid at the float
+    ("float_2", "level_switch", "wet", 0, 1, "gpio"),
+    ("float_3", "level_switch", "wet", 0, 1, "gpio"),
+    ("float_4", "level_switch", "wet", 0, 1, "gpio"),
 ]
 
 # name, grade, density_kg_m3, rate_per_kg, hsn

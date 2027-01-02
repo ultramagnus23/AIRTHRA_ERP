@@ -343,6 +343,8 @@ pub struct Bus {
     port: Option<Box<dyn SerialPort>>,
     /// Register values (or the fault) from this cycle's block reads.
     values: BTreeMap<Key, Result<u16, Fault>>,
+    /// Relay coils the interlocks want, written at the start of every cycle.
+    outputs: Option<crate::interlock::SharedOutputs>,
 }
 
 impl Bus {
@@ -356,6 +358,67 @@ impl Bus {
             blocks,
             port: None,
             values: BTreeMap::new(),
+            outputs: None,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Makes this bus write the interlocks' relay coils every cycle. The relay
+    /// module shares the adapter with the analog module, and only one thread
+    /// may hold the port, so the writes happen here.
+    pub fn with_outputs(mut self, outputs: crate::interlock::SharedOutputs) -> Self {
+        self.outputs = Some(outputs);
+        self
+    }
+
+    fn write_outputs(&mut self) {
+        let Some(outputs) = self.outputs.clone() else {
+            return;
+        };
+        let (slave, desired) = {
+            let o = outputs.lock().unwrap_or_else(|e| e.into_inner());
+            (o.slave, o.desired.clone())
+        };
+        if desired.is_empty() {
+            return;
+        }
+        let mut error = None;
+        for (coil, on) in desired {
+            let mut result = Err(Fault::new("NO PORT", self.path.clone()));
+            for _ in 0..2 {
+                if self.port.is_none() {
+                    match open(&self.path, self.baud) {
+                        Ok(p) => self.port = Some(p),
+                        Err(f) => {
+                            result = Err(f);
+                            break;
+                        }
+                    }
+                }
+                let Some(port) = self.port.as_mut() else {
+                    break;
+                };
+                result = write_coil(port.as_mut(), self.baud, slave, coil, on);
+                match &result {
+                    Ok(()) => break,
+                    Err(f) if f.short == "NO PORT" => self.port = None,
+                    Err(_) => {}
+                }
+            }
+            if let Err(f) = result {
+                error = Some(format!("relay {}: {} {}", coil + 1, f.short, f.detail));
+            }
+        }
+        let mut o = outputs.lock().unwrap_or_else(|e| e.into_inner());
+        match error {
+            None => {
+                o.last_ok = Some(std::time::Instant::now());
+                o.last_error = None;
+            }
+            Some(e) => o.last_error = Some(e),
         }
     }
 
@@ -420,6 +483,8 @@ impl Poller for Bus {
     }
 
     fn refresh(&mut self) {
+        // Interlock commands go first, ahead of the slower reads.
+        self.write_outputs();
         self.values.clear();
         for block in self.blocks.clone() {
             let Block {

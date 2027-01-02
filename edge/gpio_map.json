@@ -1,8 +1,9 @@
 {
-  "_comment": "Sensors wired straight to the Pi's GPIO header (27 Dec 2026). Pin numbers are BCM GPIO numbers, not header pins: GPIO17 = pin 11, GPIO27 = pin 13, GPIO25 = pin 22, GPIO24 = pin 18, GPIO16 = pin 36, GPIO20 = pin 38, GPIO5 = pin 29, GPIO6 = pin 31, GPIO26 = pin 37. GPIO0/1 (ID EEPROM) and GPIO14/15 (touchscreen) are refused.",
+  "_comment": "Sensors wired straight to the Pi's GPIO header (27 Dec 2026). Pin numbers are BCM GPIO numbers, not header pins: GPIO17 = pin 11, GPIO27 = pin 13, GPIO25 = pin 22, GPIO24 = pin 18, GPIO16 = pin 36, GPIO20 = pin 38, GPIO5 = pin 29, GPIO6 = pin 31, GPIO26 = pin 37, GPIO19 = pin 35. GPIO0/1 (ID EEPROM) and GPIO14/15 (touchscreen) are refused.",
   "_comment_flow": "kind flow: YF-S201 yellow wire on bcm, red to 3.3 V, black to GND. hz_per_lpm is 7.5 for the YF-S201. Reads L/min.",
   "_comment_ultrasonic": "kind ultrasonic: JSN-SR04T-style board, VCC 3.3 V. Reads % full once empty_cm and full_cm are set: the distance from the sensor face to the liquid with the tank empty and full. Until then it shows NOT SET and `airthra-edge check` prints the distance it measures. It cannot see closer than about 25 cm, so full_cm must be more than that.",
   "_comment_level_probe": "kind level_probe: a conductive rod on bcm (the Pi's pull-up is used), the tank's common rod to GND. Reads 1 when the rod is in liquid, 0 when dry.",
+  "_comment_float": "kind float: a float switch, one wire on bcm (the Pi's pull-up is used), the other wire to GND (pin 39). Reads 1 when liquid has reached the float. closes_when lifted: contact closes as the liquid lifts the float. closes_when dropped: contact opens as it is lifted; use this for the high float of each tank, so a broken wire reads full and stops the fill. Most floats flip by turning them upside down on their stem. Check each one with `airthra-edge check` while lifting it by hand.",
   "flow_1": {
     "kind": "flow",
     "bcm": 17,
@@ -27,16 +28,24 @@
     "empty_cm": null,
     "full_cm": null
   },
-  "level_probe_1": {
-    "kind": "level_probe",
-    "bcm": 5
+  "float_1": {
+    "kind": "float",
+    "bcm": 5,
+    "closes_when": "lifted"
   },
-  "level_probe_2": {
-    "kind": "level_probe",
-    "bcm": 6
+  "float_2": {
+    "kind": "float",
+    "bcm": 6,
+    "closes_when": "dropped"
   },
-  "level_probe_3": {
-    "kind": "level_probe",
-    "bcm": 26
+  "float_3": {
+    "kind": "float",
+    "bcm": 26,
+    "closes_when": "lifted"
+  },
+  "float_4": {
+    "kind": "float",
+    "bcm": 19,
+    "closes_when": "dropped"
   }
 }

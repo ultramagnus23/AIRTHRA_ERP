@@ -60,6 +60,17 @@ impl Poller for Unwired {
 
 /// Builds the real pollers from the wiring maps in `maps`.
 pub fn build(sensors: &[SensorSpec], maps: &Path) -> Result<Vec<Box<dyn Poller>>> {
+    build_with_outputs(sensors, maps, None)
+}
+
+/// As [`build`], and the Modbus poller for `relays.0` (a serial port) also
+/// writes the interlocks' relay coils each cycle. If no sensor is read on
+/// that port, a poller is made just for the relays.
+pub fn build_with_outputs(
+    sensors: &[SensorSpec],
+    maps: &Path,
+    relays: Option<(String, crate::interlock::SharedOutputs)>,
+) -> Result<Vec<Box<dyn Poller>>> {
     let known: HashSet<&str> = sensors.iter().map(|s| s.sensor_id.as_str()).collect();
     let mut claimed = HashSet::new();
     let mut claim = |id: &String| -> Result<bool> {
@@ -83,8 +94,21 @@ pub fn build(sensors: &[SensorSpec], maps: &Path) -> Result<Vec<Box<dyn Poller>>
                 .insert(id, register);
         }
     }
+    let mut relays = relays;
+    if let Some((port, _)) = &relays {
+        buses.entry(port.clone()).or_default();
+    }
     for (bus, registers) in buses {
-        pollers.push(Box::new(modbus::Bus::new(bus, registers)));
+        let mut poller = modbus::Bus::new(bus, registers);
+        if relays
+            .as_ref()
+            .is_some_and(|(port, _)| port == poller.path())
+        {
+            if let Some((_, outputs)) = relays.take() {
+                poller = poller.with_outputs(outputs);
+            }
+        }
+        pollers.push(Box::new(poller));
     }
 
     let mut probes = load_map::<onewire::Probe>(&maps.join("onewire_map.json"))?;
