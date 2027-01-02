@@ -1,6 +1,7 @@
 {
   "_comment": "Motor interlocks (edge-rs/src/interlock.rs). EVERY NUMBER AND EVERY MOTOR-TO-SENSOR LINK HERE IS A STARTING GUESS from the FEED register and the 2 Jan 2027 plan: check each one against the plant before setting INTERLOCKS_ARMED=true. Coil N = relay N+1. Coil 3 (relay 4, the damper's fail-safe) is refused.",
   "_comment_wiring": "run_coil: the relay's COM and NO go in series with the motor starter's stop circuit (or the VFD's enable/stop input), so relay OFF stops the motor and it needs its own Start again. slow_coil: COM and NO across the VFD's multi-speed input, ON = the drive's preset slow speed. The relays only switch control circuits, never motor power.",
+  "_comment_floats": "Floats 3 and 4 (GPIO26, GPIO19) are not placed yet, so no pair uses them: an unconnected float reads dry and would stop its motor.",
   "_comment_actions": "action slow or stop. latch true: stays stopped until `airthra-edge trip-reset MOTOR`. on_bad_data: what to do when the reading is missing, faulty or older than stale_s. ignore_after_start_s: time after the permit comes back during which the trip is ignored (pressure building).",
   "relay_slave": 2,
   "stale_s": 10,
@@ -33,11 +34,8 @@
      "note": "Venturi blocked. A dead transmitter also stops P-103."}
   ],
   "float_pairs": [
-    {"id": "sump_floats", "low": "float_1", "high": "float_2", "motor": "P-101",
-     "empty": "stop", "between": "run", "full": "run", "fault": "stop", "for_s": 3, "latch_empty": true,
-     "note": "Float 1 low, float 2 high, assumed in the T-101 sump. Empty = dry run: stop and latch."},
-    {"id": "koh_tank_floats", "low": "float_3", "high": "float_4", "motor": "P-103",
-     "empty": "stop", "between": "run", "full": "run", "fault": "stop", "for_s": 3, "latch_empty": true,
-     "note": "Float 3 low, float 4 high, assumed in the KOH tank that P-103 draws from. Full only matters to whatever fills the tank."}
+    {"id": "separator_floats", "low": "float_1", "high": "float_2", "motor": "P-101",
+     "empty": "run", "between": "run", "full": "stop", "fault": "stop", "between_keeps_last": true, "for_s": 3,
+     "note": "Float 1 low, float 2 high, in the separator, assuming the screw pump fills it. High float lifts: stop P-101. It starts again only once the level has fallen below the low float. High wet with low dry: a float or wire is faulty, stop. If P-101 draws from the separator instead, use empty stop (latch_empty true), full run."}
   ]
 }

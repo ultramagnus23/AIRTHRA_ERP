@@ -128,6 +128,12 @@ pub struct FloatPair {
     pub full: Action,
     #[serde(default = "stop")]
     pub fault: Action,
+    /// Between the floats, keep whatever the pair last decided instead of
+    /// `between`. With `full: stop` and `empty: run` this is fill control
+    /// with a dead band: the pump stops when the high float lifts and starts
+    /// again only once the level has fallen below the low float.
+    #[serde(default)]
+    pub between_keeps_last: bool,
     #[serde(default = "three_s")]
     pub for_s: f64,
     /// Latch the empty state (dry-run protection): once it stops the pump it
@@ -233,6 +239,9 @@ impl Plan {
                 bail!("float pair {}: unknown motor {}", p.id, p.motor);
             }
             let slow = [p.empty, p.between, p.full, p.fault].contains(&Action::Slow);
+            if p.between_keeps_last && p.fault == Action::Run {
+                bail!("float pair {}: fault must slow or stop", p.id);
+            }
             if slow && self.motors[&p.motor].slow_coil.is_none() {
                 bail!("float pair {}: {} has no slow_coil", p.id, p.motor);
             }
@@ -378,9 +387,17 @@ impl Engine {
         for pair in self.plan.float_pairs.clone() {
             let low = usable(latest.get(&pair.low), now, stale).map(|v| v >= 0.5);
             let high = usable(latest.get(&pair.high), now, stale).map(|v| v >= 0.5);
+            let between = if pair.between_keeps_last {
+                self.pair_last
+                    .get(&pair.id)
+                    .copied()
+                    .unwrap_or(pair.between)
+            } else {
+                pair.between
+            };
             let (state, action) = match (low, high) {
                 (Some(false), Some(false)) => ("empty", pair.empty),
-                (Some(true), Some(false)) => ("between", pair.between),
+                (Some(true), Some(false)) => ("between", between),
                 (Some(true), Some(true)) => ("full", pair.full),
                 (Some(false), Some(true)) => ("fault: high wet, low dry", pair.fault),
                 _ => ("fault: no reading", pair.fault),
@@ -683,6 +700,31 @@ mod tests {
             e.evaluate(&readings(t3, Some(2.0), 1.0, 0.0), t3)["P-103"].action,
             Action::Run
         );
+    }
+
+    #[test]
+    fn fill_control_stops_at_high_and_restarts_below_low() {
+        let mut p = plan();
+        let pair = &mut p.float_pairs[0];
+        pair.empty = Action::Run;
+        pair.between = Action::Run;
+        pair.full = Action::Stop;
+        pair.latch_empty = false;
+        pair.between_keeps_last = true;
+        let mut e = Engine::new(p);
+        let t0 = Instant::now();
+        let at = |e: &mut Engine, secs: u64, f3: f64, f4: f64| {
+            let t = t0 + Duration::from_secs(secs);
+            e.evaluate(&readings(t, Some(2.0), f3, f4), t);
+            let t2 = t + Duration::from_secs(4);
+            e.evaluate(&readings(t2, Some(2.0), f3, f4), t2)["P-103"].action
+        };
+        assert_eq!(at(&mut e, 0, 1.0, 0.0), Action::Run); // between at start: run
+        assert_eq!(at(&mut e, 10, 1.0, 1.0), Action::Stop); // high float lifts
+        assert_eq!(at(&mut e, 20, 1.0, 0.0), Action::Stop); // falling, still above low
+        assert_eq!(at(&mut e, 30, 0.0, 0.0), Action::Run); // below low: fill again
+        assert_eq!(at(&mut e, 40, 1.0, 0.0), Action::Run); // rising through the band
+        assert_eq!(at(&mut e, 50, 0.0, 1.0), Action::Stop); // impossible: stop
     }
 
     #[test]

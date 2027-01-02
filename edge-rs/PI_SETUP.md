@@ -195,6 +195,10 @@ tolerant.
 | K2SO3 tote ultrasonic | VCC 1, GND 20, Trig 36 (GPIO16), Echo 38 (GPIO20) | `level_K2SO3_tank`, % |
 | Float switches 1 to 4 | one wire each to 29, 31, 37, 35 (GPIO5, 6, 26, 19), other wires to 39 (GND) | `float_1..4`, 1 = liquid at the float |
 
+Floats 1 (low) and 2 (high) go in the separator, both clamped to one
+stilling pipe so their heights stay fixed. Floats 3 and 4 are not placed yet,
+so `interlocks.json` doesn't use them.
+
 Each float needs both of its wires: one on its GPIO pin, one on GND. Set
 `closes_when` per float: `lifted` if its contact closes as the liquid lifts it,
 `dropped` if it opens. Use `dropped` for the high float of each tank, so a
